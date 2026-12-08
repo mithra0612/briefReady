@@ -11,7 +11,7 @@ const steps = [
 const faqs = [
   ["Does it make up details?", "No. The brief only holds what the client wrote. A quote that is not in the message is dropped, and everything else says “To be confirmed”."],
   ["Is my client's data safe?", "Private details are hidden in your browser before anything is sent. Nothing is stored. Name hiding can miss names, so you always see a preview first."],
-  ["Which languages work?", "English, Tamil and Hindi (in their own script), Tanglish, Hinglish and Marathi written in English letters. Quotes stay in the original words. Questions can be sent in English, Tanglish, Hinglish or Marathi."],
+  ["Which languages work?", "English, Tamil and Hindi (in their own script), Tanglish, Hinglish and Marathi written in English letters. Quotes stay in the original words. Questions can be sent in English, Tanglish, Hinglish, Marathi, Tamil or Hindi."],
   ["Who decides the score?", "Fixed rules in code, not the AI. The model only reports evidence, so the same message gives the same score."],
 ];
 
@@ -49,7 +49,7 @@ export default function Home() {
           <div className="grid md:grid-cols-[1fr_1.1fr] gap-12 mt-14 items-start">
             <div>
               <p className="text-[19px] leading-relaxed max-w-md">Vague requests cost freelancers days of rework. BriefReady shows what is confirmed, what is unclear and what is missing, with the client's own words as proof.</p>
-              <p className="text-[15px] text-muted leading-relaxed max-w-md mt-4">It scores each point, ranks what to ask first, and writes the questions in English, Tanglish, Hinglish or Marathi.</p>
+              <p className="text-[15px] text-muted leading-relaxed max-w-md mt-4">It scores each point, ranks what to ask first, and writes the questions in English, Tanglish, Hinglish, Marathi, Tamil or Hindi.</p>
               <div className="flex flex-wrap items-center gap-5 mt-8">
                 <Link href="/app" className="btn !pl-7">Try it with a sample <span aria-hidden className="grid place-items-center w-7 h-7 rounded-full bg-flame text-ink text-[14px]">→</span></Link>
                 <Link href="#how" className="text-[14px] underline underline-offset-4 text-muted hover:text-ink">See how it works</Link>
@@ -91,7 +91,7 @@ export default function Home() {
               {[
                 ["Verified quotes", "Every Confirmed or Unclear point carries the client's exact words. Code checks they exist in the message."],
                 ["Scores you can explain", "Each of 8 points is scored 0 to 3 by fixed rules. Questions are ranked by weight, not by mood."],
-                ["Made for how India writes", "Tamil and Hindi script, Tanglish, Hinglish and Marathi (in English letters) requests work, and the questions can be sent back in Tanglish, Hinglish or Marathi."],
+                ["Made for how India writes", "Tamil and Hindi script, Tanglish, Hinglish and Marathi (in English letters) requests work, and the questions can be sent back in the client's own language and script."],
                 ["Private by default", "Phones, emails, links and names are hidden in your browser before the AI sees anything, and you see the preview. Nothing is stored."],
               ].map(([t, d]) => (
                 <div key={t} className="rounded-3xl bg-white/[0.07] p-7"><h3 className="text-[22px] tracking-tight font-medium">{t}</h3><p className="text-[15px] text-white/75 leading-relaxed mt-2">{d}</p></div>))}

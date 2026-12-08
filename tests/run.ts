@@ -2,7 +2,7 @@ import { analyze } from "../lib/analyze";
 import { SAMPLES } from "../lib/samples";
 import { verify } from "../lib/verify";
 import { redact, restore } from "../lib/redact";
-import { questionText } from "../lib/questions";
+import { clientMessage, optionsFor, questionText } from "../lib/questions";
 import assert from "node:assert/strict";
 
 (async () => {
@@ -46,6 +46,21 @@ import assert from "node:assert/strict";
   }
   assert.ok(hiN.items.some((i) => i.quote === "बजट 20000"), "no trailing comma in the quote");
   console.log("ok native script (local rules): hindi", hiN.readiness + "%, tamil", taN.readiness + "%");
+
+  // 4c. Gaps found in real-input testing (docs/testing.md, Mouleeswaran P), fixed in the built-in rules
+  const q = async (t: string) => (await analyze(t)).items.map((i) => `${i.param}:${i.status}:${i.quote ?? ""}`);
+  assert.ok((await q("Bro tuition centre ku app venum. Photos naan tharen.")).includes("content:confirmed:Photos naan tharen"), "gap 2");
+  assert.ok((await q("Need a gym app. Launch is next week but budget is flexible.")).includes("budget:missing:budget is flexible"), "gap 3");
+  const g4 = await q("Bro tuition centre ku app venum. Students should be able to see marks.");
+  assert.ok(!g4.some((x) => x.startsWith("deliverables") && x.includes("should be able")), "gap 4: not a deliverable");
+  const g5 = await q("Need an e-commerce store with 50 products.");
+  assert.equal(g5.filter((x) => x.startsWith("deliverables:confirmed")).length, 1, "gap 5: no duplicate");
+  assert.ok((await q("I need a website. I will provide the photos and menu text.")).includes("content:confirmed:I will provide the photos and menu text"), "gap 6");
+  const g7 = await analyze("Need an e-commerce store with 50 products, payments and login. Budget only 5k and needed in 3 days.");
+  assert.equal(g7.clashes.length, 2, "gap 7: small budget and short deadline both flagged");
+  const g1 = await q("வணக்கம், என் துணிக்கடைக்கு ஒரு இணையதளம் வேண்டும். எளிமையாக இருக்க வேண்டும். விலை எவ்வளவு?");
+  assert.ok(g1.includes("style:unclear:எளிமையாக") && g1.includes("budget:missing:விலை எவ்வளவு?"), "gap 1 tamil");
+  console.log("ok real-input testing gaps 1-7 fixed");
 
   // 5. Redaction round trip
   const r = redact("Hi Priya, I'm Priya Sharma from Sunrise Boutique. Call 98765 43210 or mail priya@sunrise.in, see https://sunrise.in");
@@ -118,6 +133,19 @@ import assert from "node:assert/strict";
     globalThis.fetch = realFetch;
     for (const k of ["LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"]) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
   }
+
+  // 5d. Tamil and Hindi script questions (text by Mouleeswaran P, lib/questions-native.ts)
+  const ask = [{ param: "timeline", kind: "must", unclearQuote: "ASAP" } as const, { param: "budget", kind: "must" } as const];
+  const taMsg = clientMessage([...ask], "tamil"), hiMsg = clientMessage([...ask], "hindi");
+  assert.match(taMsg, /[஀-௿]/); assert.match(hiMsg, /[ऀ-ॿ]/);
+  assert.ok(taMsg.includes("“ASAP”") && hiMsg.includes("“ASAP”"), "client's own word kept in native question");
+  assert.equal(optionsFor("budget", "tamil").length, optionsFor("budget", "en").length);
+  // A Tamil "Not sure" tap answer must not count as a decision
+  const notSure = optionsFor("content", "tamil")[optionsFor("content", "en").indexOf("Not sure")];
+  const nat = await analyze(`${s2.text}\n\nClient reply:\n1. Content: ${notSure}\n2. Budget: ${optionsFor("budget", "tamil")[1]}`);
+  assert.equal(nat.scores.content, 0, "Tamil 'not sure' stays missing");
+  assert.equal(nat.scores.budget, 3, "Tamil budget range confirmed");
+  console.log("ok tamil and hindi script questions:", taMsg.split("\n")[2]);
 
   // 6. Questions in 3 languages
   for (const lang of ["en", "ta", "hi"] as const) console.log(lang, questionText({ param: "timeline", kind: "must", unclearQuote: "ASAP" }, lang));

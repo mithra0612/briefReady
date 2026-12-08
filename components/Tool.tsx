@@ -9,7 +9,8 @@ import { briefFields, briefText, paramState, PROPOSED_EXTRAS } from "@/lib/brief
 import { REPLY_MARKER } from "@/lib/reply";
 
 const MAX = 4000;
-const LANG_NAMES: Record<Lang, string> = { en: "English", ta: "Tanglish", hi: "Hinglish", mr: "Marathi" };
+// Toggle order: Roman script first (how most clients type), then Tamil and Hindi script.
+const LANG_NAMES: Record<Lang, string> = { en: "English", ta: "Tanglish", hi: "Hinglish", mr: "Marathi", tamil: "தமிழ்", hindi: "हिन्दी" };
 
 type View = "input" | "result";
 interface ParsedAnswer { label: string; value: string; param?: Param }

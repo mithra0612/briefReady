@@ -35,7 +35,7 @@ loop:    client reply is added to the request and everything is scored again
 | Verify | `lib/verify.ts` | Every quote must appear in the message (exact, then ignoring case, spacing and curly quotes). Anything else is dropped and counted. |
 | Guards | `lib/analyze.ts` | Fixed rules the model cannot override: a "confirmed" style, timeline, scope or done point that contains a known vague word ("ASAP", "simple", "like Myntra") becomes Unclear; a "confirmed" budget with no amount becomes Missing. |
 | Score | `lib/rubric.ts`, `lib/score.ts` | Eight parameters scored 0 to 3 by fixed rules, weighted by project type. Readiness = weighted score / maximum. Priority = weight x (3 - score); the top three gaps are "Ask first". |
-| Questions | `lib/questions.ts` | Hand-written questions in English, Tanglish, Hinglish and Marathi (Roman script), using the client's own vague word where there is one. |
+| Questions | `lib/questions.ts`, `lib/questions-native.ts` | Hand-written questions in English, Tanglish, Hinglish, Marathi (Roman script), Tamil script and Hindi (Devanagari), using the client's own vague word where there is one. Tap options and the client page are in the same language. |
 | Vague words, clashes | `lib/vague.ts` | Dictionary of vague words (including Tamil and Hindi script) with 3 common readings each; contradiction rules such as "simple" with "payments". |
 | Brief | `lib/brief.ts` | One field per parameter, quoting only the client. Deliverables checklist from confirmed deliverables plus proposed extras marked "not confirmed". |
 | Answer loop | `lib/reply.ts` | The client's tap answers (`Budget: ₹10,000 to ₹25,000`) are kept whole, so a range is never cut to one number. "Not sure" or "Let us discuss" do not count as answers. |
@@ -67,12 +67,13 @@ Next.js 15, React 19, TypeScript 5, Tailwind CSS 3 (with PostCSS and Autoprefixe
 - Tanglish sample: readiness 19%, and Must Confirm questions are scope, budget and timeline.
 - Every sample's quotes verify; samples are unchanged by redaction.
 - An invented quote is rejected and counted.
-- Built-in rules work without a model, including Hindi and Tamil script.
+- Built-in rules work without a model, including Hindi and Tamil script, and the 7 gaps found in real-input testing stay fixed.
+- Tamil and Hindi script questions keep the client's own word; a Tamil "not sure" answer is not counted as a decision.
 - Model path with the network stubbed: success, invented quote dropped, vague "confirmed" downgraded, one retry on bad JSON, fallback on bad JSON, HTTP 500 and network errors.
 - Answer loop keeps ranges whole; "Not sure" stays Missing.
 - Redaction round trip; questions render in every language.
 
-**Real-input testing:** see `docs/testing.md` _(in progress)_.
+**Real-input testing** (`docs/testing.md`, by Mouleeswaran P): 14 requests in English, Tanglish, Hinglish, Tamil script, Hindi script and mixed, run with `npx tsx scripts/run-inputs.ts` on the built-in rules. All 63 quotes verified. It recorded 8 gaps; gaps 1 to 7 were then fixed in the built-in rules and are covered by tests in `tests/run.ts`. Gap 8 (a style reference that is also a feature request) is left to the model. The requests were drafted with AI help, not taken from real client chats.
 
 **User testing:** see `docs/user-testing.md` _(no sessions recorded yet; numbers will only be added from real sessions)_.
 
@@ -88,14 +89,14 @@ Next.js 15, React 19, TypeScript 5, Tailwind CSS 3 (with PostCSS and Autoprefixe
 - Name hiding is pattern based. Names that are not after "Hi", "Dear", "I'm" and similar words are missed; users can add them by hand.
 - Quote matching allows only case, spacing and curly-quote differences. A paraphrased or translated quote is dropped even when it is right.
 - The built-in rules know a fixed word list; they find less than the model, especially in Tamil and Hindi script.
-- Client questions are not yet available in Tamil or Hindi script (in progress).
+- The Tamil and Hindi script wording has not yet been checked by a native speaker.
 - `/trust` uses team-written samples, so it proves the checker works, not the model's accuracy in general.
 - The model provider's free-tier rate limits can cause fallbacks to the built-in rules under heavy use.
 
 ## Roadmap
 
-- Tamil and Hindi script question text in the language toggle.
-- Larger real-input test set with recorded failures, and fixes driven by it.
+- Native-speaker review of the Tamil and Hindi wording.
+- Real client messages (with permission, details removed) added to the test set, and model results recorded alongside the built-in rules.
 - A second pass for names (for example a short list of common Indian names), with the preview kept.
 - Export the brief as PDF, and a read-only brief link using the same no-storage approach.
 

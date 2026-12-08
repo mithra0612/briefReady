@@ -1,14 +1,27 @@
 import { Evidence, Param, Status } from "./types";
 import { LABELS, PARAMS } from "./rubric";
 import { findVague } from "./vague";
+import { OPTIONS } from "./questions";
+import { OPTIONS_NATIVE } from "./questions-native";
 
 // The answer loop appends "Client reply:" followed by lines such as "1. Budget: ₹10,000 to ₹25,000".
 // Each answer is kept whole, so a range is never cut down to one end of it.
 export const REPLY_MARKER = "Client reply:";
 
 // Tap options that do not settle the decision. Exact strings from OPTIONS in questions.ts.
-const DEFERRED = new Set(["not sure", "not sure, please suggest", "let us discuss", "i will explain", "something else, i will explain", "i will send examples"]);
-const PARTIAL = new Set(["flexible", "i will provide some"]);
+// The Tamil and Hindi script options at the same position count the same way.
+function withNative(english: string[]): Set<string> {
+  const out = new Set(english);
+  for (const p of PARAMS) {
+    OPTIONS[p].forEach((o, i) => {
+      if (!out.has(o.toLowerCase())) return;
+      for (const s of ["taScript", "hiScript"] as const) out.add(OPTIONS_NATIVE[s][p][i].toLowerCase());
+    });
+  }
+  return out;
+}
+const DEFERRED = withNative(["not sure", "not sure, please suggest", "let us discuss", "i will explain", "something else, i will explain", "i will send examples"]);
+const PARTIAL = withNative(["flexible", "i will provide some"]);
 
 export interface ReplyAnswer { param: Param; value: string }
 

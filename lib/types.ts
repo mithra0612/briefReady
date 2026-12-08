@@ -1,7 +1,9 @@
 export type Param = "deliverables" | "scope" | "style" | "timeline" | "budget" | "content" | "done" | "revisions";
 export type Status = "confirmed" | "unclear" | "missing";
 export type ProjectType = "website" | "app" | "branding" | "other";
-export type Lang = "en" | "ta" | "hi" | "mr";
+// en English, ta Tanglish, hi Hinglish, mr Marathi (Roman script); tamil and hindi are native script.
+export type Lang = "en" | "ta" | "hi" | "mr" | "tamil" | "hindi";
+export const LANGS: Lang[] = ["en", "ta", "hi", "mr", "tamil", "hindi"];
 
 export interface Evidence { param: Param; status: Status; quote?: string }
 export interface VerifiedItem extends Evidence { start?: number; end?: number }

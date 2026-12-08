@@ -1,6 +1,10 @@
 import { Lang, Param, Question } from "./types";
+import { BANK_NATIVE, HEAD_NATIVE, OPTIONS_NATIVE, TAIL_NATIVE, type Script } from "./questions-native";
 
-type T = Record<Lang, string>;
+// Roman-script languages live in BANK below; Tamil and Hindi script come from lib/questions-native.ts.
+type RomanLang = "en" | "ta" | "hi" | "mr";
+type T = Record<RomanLang, string>;
+const SCRIPT: Partial<Record<Lang, Script>> = { tamil: "taScript", hindi: "hiScript" };
 interface Bank { missing: T; unclear?: T }
 
 // Hand-written wording in English, Tanglish (ta) and Hinglish (hi) and Marathi in Roman script (mr). {q} is the client's own vague phrase.
@@ -35,10 +39,25 @@ export const BANK: Record<Param, Bank> = {
   },
 };
 
+// The question template for a parameter. unclear = the client used a vague phrase, inserted as {q}.
+export function template(param: Param, lang: Lang, unclear: boolean): string {
+  const s = SCRIPT[lang];
+  if (s) {
+    const n = BANK_NATIVE[s][param];
+    return unclear && n.unclear ? n.unclear : n.missing;
+  }
+  const b = BANK[param];
+  return unclear && b.unclear ? b.unclear[lang as RomanLang] : b.missing[lang as RomanLang];
+}
+
 export function questionText(q: Question, lang: Lang): string {
-  const b = BANK[q.param];
-  if (q.unclearQuote && b.unclear) return b.unclear[lang].replace("{q}", q.unclearQuote);
-  return b.missing[lang];
+  return template(q.param, lang, !!q.unclearQuote).replace("{q}", q.unclearQuote ?? "");
+}
+
+// Tap options shown to the client, in their language. Same order in every language.
+export function optionsFor(param: Param, lang: Lang): string[] {
+  const s = SCRIPT[lang];
+  return s ? OPTIONS_NATIVE[s][param] : OPTIONS[param];
 }
 
 const HEAD: T = { en: "Hi, thanks for the details. A few quick questions before I start:", ta: "Hi, details ku nandri. Start panra munnadi konjam questions:", hi: "Hi, details ke liye shukriya. Shuru karne se pehle kuch sawal:", mr: "Namaskar, mahitibaddal dhanyawad. Suru karnyapurvi kahi lahan prashna:" };
@@ -47,7 +66,10 @@ const TAIL: T = { en: "Thanks, this will help me give you an accurate plan.", ta
 // Joins the questions the user chose (by default the Must Confirm ones) into one numbered message.
 export function clientMessage(questions: Question[], lang: Lang): string {
   const lines = questions.map((q, i) => `${i + 1}. ${questionText(q, lang)}`);
-  return [HEAD[lang], "", ...lines, "", TAIL[lang]].join("\n");
+  const s = SCRIPT[lang];
+  const head = s ? HEAD_NATIVE[s] : HEAD[lang as RomanLang];
+  const tail = s ? TAIL_NATIVE[s] : TAIL[lang as RomanLang];
+  return [head, "", ...lines, "", tail].join("\n");
 }
 
 // Tap options for the client page. They are choices for the client to make, not facts about the project.
