@@ -14,6 +14,8 @@ export interface VagueHit { word: string; start: number; end: number; readings: 
 export interface Analysis {
   text: string;
   engine: "model" | "local" | "sample";
+  model?: string; // model name when engine is "model"; never the key or URL
+  modelFailed?: boolean; // a model is configured but failed, so local rules were used
   projectType: ProjectType;
   items: VerifiedItem[];
   quotesChecked: number;

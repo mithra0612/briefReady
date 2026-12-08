@@ -912,11 +912,16 @@ export default function Tool() {
             <div className="card-light p-5">
               <p className="eyebrow mb-2">Source &amp; verification</p>
               <p className="text-[13px] text-muted leading-relaxed">
+                <span className="font-medium text-ink">
+                  Source: {a.engine === "model" ? "Model" : a.engine === "sample" ? "Sample" : "Local rules"}.
+                </span>{" "}
                 {a.engine === "model"
-                  ? "Analysed by Groq AI model, then verified by code."
+                  ? `Evidence from the AI model${a.model ? ` (${a.model})` : ""}, then every quote verified by code.`
                   : a.engine === "sample"
                   ? "Loaded from pre-checked sample evidence, then re-verified by code."
-                  : "Analysed by the built-in local rule engine, then verified by code."}{" "}
+                  : a.modelFailed
+                  ? "The AI model could not be reached or gave an unusable answer, so the built-in rule engine was used. Quotes verified by code."
+                  : "Analysed by the built-in rule engine, then verified by code."}{" "}
                 Detected type: <span className="text-ink font-medium">{a.projectType}</span>.
               </p>
               <button

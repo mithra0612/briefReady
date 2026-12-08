@@ -49,6 +49,48 @@ import assert from "node:assert/strict";
   assert.equal(loop.quotesChecked, loop.quotesVerified);
   console.log("ok answer loop keeps ranges whole:", a.readiness + "% ->", loop.readiness + "%");
 
+  // 5c. Model path, with fetch stubbed (no network, no key). Covers success, fabricated quotes,
+  //     one retry on invalid JSON, and fallback to local rules on errors.
+  const realFetch = globalThis.fetch;
+  const env = { ...process.env };
+  process.env.LLM_BASE_URL = "https://model.test/v1"; process.env.LLM_API_KEY = "test"; process.env.LLM_MODEL = "test-model";
+  const reply = (content: string, status = 200) => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status });
+  let calls = 0;
+  const stub = (fn: () => Response | Promise<Response>) => { calls = 0; globalThis.fetch = (async () => { calls++; return fn(); }) as typeof fetch; };
+  const unseen = "Need a website for my bakery, 5 pages, by 20 Jan.";
+  try {
+    stub(() => reply(JSON.stringify({ items: [
+      { param: "deliverables", status: "confirmed", quote: "website for my bakery" },
+      { param: "scope", status: "confirmed", quote: "5 pages" },
+      { param: "budget", status: "confirmed", quote: "budget 50k" }, // fabricated: not in the message
+    ] })));
+    let m = await analyze(unseen);
+    assert.equal(m.engine, "model"); assert.equal(m.model, "test-model"); assert.equal(calls, 1);
+    assert.equal(m.quotesChecked, 3); assert.equal(m.quotesVerified, 2);
+    assert.equal(m.scores.budget, 0, "fabricated quote must not count");
+    console.log("ok model path: fabricated quote dropped");
+
+    let n = 0;
+    stub(() => reply(n++ === 0 ? "not json" : JSON.stringify({ items: [{ param: "scope", status: "confirmed", quote: "5 pages" }] })));
+    m = await analyze(unseen);
+    assert.equal(m.engine, "model"); assert.equal(calls, 2);
+    console.log("ok model path: one retry on invalid JSON");
+
+    stub(() => reply("still not json"));
+    m = await analyze(unseen);
+    assert.equal(m.engine, "local"); assert.equal(m.modelFailed, true); assert.equal(calls, 2);
+    stub(() => reply("", 500));
+    m = await analyze(unseen);
+    assert.equal(m.engine, "local"); assert.equal(calls, 1, "HTTP errors are not retried");
+    stub(() => { throw new Error("network down"); });
+    m = await analyze(unseen);
+    assert.equal(m.engine, "local"); assert.equal(m.modelFailed, true);
+    console.log("ok model path: falls back to local rules on bad JSON, HTTP 500 and network error");
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const k of ["LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"]) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
+  }
+
   // 6. Questions in 3 languages
   for (const lang of ["en", "ta", "hi"] as const) console.log(lang, questionText({ param: "timeline", kind: "must", unclearQuote: "ASAP" }, lang));
   console.log("ALL OK");
