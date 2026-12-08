@@ -4,43 +4,49 @@
 
 :root {
   color-scheme: light;
-  /* Default theme: ink navy + ivory + gold. RGB channels so Tailwind opacity modifiers work. */
-  --c-cream: 244 241 232; --c-ink: 11 31 58; --c-card: 18 41 74; --c-muted: 94 107 126;
-  --c-line: 216 212 198; --c-paper: 251 250 245; --c-accent: 154 98 18; --c-flame: 232 163 23;
-  --c-tint: 245 230 196; --c-missing: 179 65 43;
-  --m-ok-bg: #DCE8D8; --m-ok-line: #2F6B3A; --m-warn-bg: #EAD9B0; --m-warn-line: #8A5A12;
-  --btn-hover: rgb(11 31 58 / .85);
-  --serif-color: rgb(154 98 18);
-  --card-ring: rgb(232 163 23 / .22);
-  --sel-bg: rgb(232 163 23); --sel-fg: rgb(11 31 58);
+  /* Clean professional white + slate-navy theme. RGB channels so Tailwind opacity modifiers work. */
+  --c-cream: 255 255 255;
+  --c-ink: 15 23 42;
+  --c-card: 15 23 42;
+  --c-muted: 71 85 105;
+  --c-line: 226 232 240;
+  --c-paper: 248 250 252;
+  --c-accent: 37 99 235;
+  --c-flame: 59 130 246;
+  --c-tint: 239 246 255;
+  --c-missing: 185 28 28;
+  --m-ok-bg: #DCFCE7;
+  --m-ok-line: #15803D;
+  --m-warn-bg: #FEF3C7;
+  --m-warn-line: #B45309;
+  --btn-hover: rgb(30 41 59);
+  --serif-color: rgb(37 99 235);
+  --card-ring: rgb(255 255 255 / 0.08);
+  --sel-bg: rgb(37 99 235);
+  --sel-fg: rgb(255 255 255);
 }
-/* Previous warm-neutral look: add ?theme=classic to any URL (?theme=default to go back to navy). */
-:root[data-theme="classic"] {
-  --c-cream: 242 240 235; --c-ink: 13 13 12; --c-card: 22 22 20; --c-muted: 107 104 96;
-  --c-line: 217 213 204; --c-paper: 250 249 246; --c-accent: 194 58 16; --c-flame: 244 81 30;
-  --c-tint: 246 221 211; --c-missing: 194 58 16;
-  --m-ok-bg: #D9E8D5; --m-ok-line: #2F6B3A; --m-warn-bg: #F6E1AE; --m-warn-line: #A9690C;
-  --btn-hover: rgb(0 0 0 / .8);
-  --serif-color: inherit;
-  --card-ring: rgb(250 249 246 / .07);
-  --sel-bg: rgb(13 13 12); --sel-fg: rgb(250 249 246);
-}
+
 html { scroll-behavior: smooth; }
-body { background: rgb(var(--c-cream)); color: rgb(var(--c-ink)); font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+body {
+  background: rgb(var(--c-cream));
+  color: rgb(var(--c-ink));
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
 ::selection { background: var(--sel-bg); color: var(--sel-fg); }
 
 @layer components {
   .eyebrow { @apply font-mono text-[11px] uppercase tracking-[0.14em] text-muted flex items-center gap-2; }
-  .eyebrow::before { content: ""; width: 6px; height: 6px; border-radius: 999px; background: rgb(var(--c-flame)); display: inline-block; }
-  .display { @apply font-medium text-ink; letter-spacing: -0.045em; line-height: 0.96; }
-  .accent-serif { font-family: "Instrument Serif", ui-serif, Georgia, serif; font-style: italic; font-weight: 400; letter-spacing: -0.02em; color: var(--serif-color); }
-  .btn { @apply inline-flex items-center gap-2 rounded-full bg-ink text-paper px-6 py-3 text-[15px] transition hover:bg-[var(--btn-hover)] disabled:opacity-40 disabled:cursor-not-allowed; }
-  .btn-ghost { @apply inline-flex items-center gap-2 rounded-full border border-line text-ink px-5 py-2.5 text-[14px] transition hover:bg-white/60; }
-  .pill { @apply inline-flex items-center rounded-full border border-line px-3 py-1 text-[13px] text-ink bg-paper; }
-  .card-dark { @apply rounded-[28px] bg-card text-paper; box-shadow: inset 0 0 0 1px var(--card-ring); }
-  .card-light { @apply rounded-[24px] bg-paper border border-line; }
-  .mark-confirmed { background: var(--m-ok-bg); border-bottom: 2px solid var(--m-ok-line); border-radius: 3px; padding: 0 2px; }
-  .mark-unclear { background: var(--m-warn-bg); border-bottom: 2px solid var(--m-warn-line); border-radius: 3px; padding: 0 2px; cursor: pointer; }
-  .mark-missing { color: rgb(var(--c-missing)); border-bottom: 2px dashed rgb(var(--c-missing)); padding: 0 2px; }
-  .mark-ph { font-family: var(--font-geist-mono); font-size: .85em; background: rgb(var(--c-ink)); color: rgb(var(--c-paper)); border-radius: 6px; padding: 1px 6px; }
+  .eyebrow::before { content: ""; width: 6px; height: 6px; border-radius: 999px; background: rgb(var(--c-accent)); display: inline-block; }
+  .display { @apply font-semibold text-ink; letter-spacing: -0.035em; line-height: 1.05; }
+  .accent-serif { font-family: "Instrument Serif", ui-serif, Georgia, serif; font-style: italic; font-weight: 400; letter-spacing: -0.01em; color: var(--serif-color); }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-ink text-white px-5 py-2.5 text-[14px] font-medium transition hover:bg-[var(--btn-hover)] disabled:opacity-40 disabled:cursor-not-allowed; }
+  .btn-ghost { @apply inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-white text-ink px-4 py-2.5 text-[14px] font-medium transition hover:bg-paper; }
+  .pill { @apply inline-flex items-center rounded-lg border border-line px-3 py-1 text-[13px] text-ink bg-white; }
+  .card-dark { @apply rounded-2xl bg-card text-white shadow-sm; box-shadow: inset 0 0 0 1px var(--card-ring); }
+  .card-light { @apply rounded-2xl bg-paper border border-line shadow-[0_1px_2px_rgba(15,23,42,0.04)]; }
+  .mark-confirmed { background: var(--m-ok-bg); color: #14532D; border-bottom: 2px solid var(--m-ok-line); border-radius: 4px; padding: 1px 4px; }
+  .mark-unclear { background: var(--m-warn-bg); color: #78350F; border-bottom: 2px solid var(--m-warn-line); border-radius: 4px; padding: 1px 4px; cursor: pointer; }
+  .mark-missing { color: rgb(var(--c-missing)); border-bottom: 2px dashed rgb(var(--c-missing)); padding: 1px 4px; }
+  .mark-ph { font-family: var(--font-geist-mono); font-size: .85em; background: rgb(var(--c-ink)); color: #ffffff; border-radius: 6px; padding: 1px 6px; }
 }
