@@ -26,6 +26,19 @@ export async function analyze(text: string, opts: { sampleId?: string } = {}): P
   // Answers from the client reply are kept whole. They still go through the verifier like any quote.
   ev = withReplyAnswers(text, ev);
   const v = verify(text, ev);
+  const vague = findVague(text);
+  // Guard: a "confirmed" point whose quote is vague wording ("ASAP", "simple", "like Myntra") is
+  // only Unclear, whatever the model said. Deliverables and budget are exempt ("a simple website" still names a website).
+  const GUARDED = new Set(["scope", "style", "timeline", "done"]);
+  for (const it of v.items) {
+    if (it.status === "confirmed" && GUARDED.has(it.param) && it.start !== undefined && vague.some((h) => h.start < it.end! && h.end > it.start!)) {
+      it.status = "unclear";
+    }
+    // A budget is only confirmed when it names an amount. "Budget pesalam" (let's discuss) is a deferral.
+    if (it.status === "confirmed" && it.param === "budget" && !/\d|₹|\$|\brs\b|rupee|रु|ரூ/i.test(it.quote ?? "")) {
+      it.status = "missing";
+    }
+  }
   const scores = scoreItems(v.items);
   const priorities = prioritise(scores, type);
   return {
@@ -35,7 +48,7 @@ export async function analyze(text: string, opts: { sampleId?: string } = {}): P
     quotesChecked: v.checked, quotesVerified: v.verified,
     scores, readiness: readiness(scores, type), priorities,
     questions: buildQuestions(priorities, v.items),
-    clashes: findClashes(text), vague: findVague(text),
+    clashes: findClashes(text), vague,
     checklist: buildChecklist(v.items),
   };
 }

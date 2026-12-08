@@ -21,6 +21,10 @@ import assert from "node:assert/strict";
     console.log("ok", s.id, r.projectType, r.readiness + "%", "clashes:", r.clashes.length, "vague:", r.vague.length);
   }
 
+  // 2b. One-click samples: redaction must leave each sample unchanged, or it would miss its labelled evidence
+  for (const s of SAMPLES) assert.equal(redact(s.text).redacted, s.text, `${s.id} is changed by redaction`);
+  console.log("ok samples survive redaction unchanged");
+
   // 3. Fake quote is rejected
   const v = verify("Build a website.", [{ param: "deliverables", status: "confirmed", quote: "website" }, { param: "budget", status: "confirmed", quote: "50k budget" }]);
   assert.equal(v.checked, 2); assert.equal(v.verified, 1);
@@ -30,6 +34,18 @@ import assert from "node:assert/strict";
   const l = await analyze("Hi, I need a website for my shop. Around 5 pages, budget 20k, needed by Friday.");
   console.log("local:", l.engine, l.readiness + "%", l.items.map((i) => i.param + ":" + i.status + (i.quote ? "(" + i.quote + ")" : "")).join(" | "));
   assert.equal(l.quotesChecked, l.quotesVerified);
+
+  // 4b. Local engine reads Hindi (Devanagari) and Tamil script when no model is available
+  const hiN = await analyze("मुझे एक वेबसाइट चाहिए जल्दी, बजट 20000, 5 पेज");
+  const taN = await analyze("எனக்கு ஒரு வெப்சைட் வேணும், சீக்கிரம். 5 பக்கங்கள், பட்ஜெட் 15000.");
+  for (const [name, r] of [["hindi", hiN], ["tamil", taN]] as const) {
+    assert.equal(r.engine, "local"); assert.equal(r.projectType, "website", name);
+    assert.equal(r.quotesChecked, r.quotesVerified, name);
+    for (const p of ["deliverables", "scope", "budget"] as const) assert.ok(r.scores[p] >= 2, `${name} ${p} confirmed`);
+    assert.equal(r.scores.timeline, 1, `${name} vague timeline stays unclear`);
+  }
+  assert.ok(hiN.items.some((i) => i.quote === "बजट 20000"), "no trailing comma in the quote");
+  console.log("ok native script (local rules): hindi", hiN.readiness + "%, tamil", taN.readiness + "%");
 
   // 5. Redaction round trip
   const r = redact("Hi Priya, I'm Priya Sharma from Sunrise Boutique. Call 98765 43210 or mail priya@sunrise.in, see https://sunrise.in");
@@ -69,6 +85,18 @@ import assert from "node:assert/strict";
     assert.equal(m.quotesChecked, 3); assert.equal(m.quotesVerified, 2);
     assert.equal(m.scores.budget, 0, "fabricated quote must not count");
     console.log("ok model path: fabricated quote dropped");
+
+    // Guard: the model calls vague wording "confirmed"; code downgrades it to unclear
+    stub(() => reply(JSON.stringify({ items: [
+      { param: "deliverables", status: "confirmed", quote: "boutique ku website" },
+      { param: "timeline", status: "confirmed", quote: "ASAP pls" },
+      { param: "style", status: "confirmed", quote: "Simple ah irukanum" },
+      { param: "budget", status: "confirmed", quote: "Budget pesalam" },
+    ] })));
+    m = await analyze(s2.text);
+    assert.equal(m.scores.timeline, 1); assert.equal(m.scores.style, 1); assert.equal(m.scores.deliverables, 2);
+    assert.equal(m.scores.budget, 0, "a budget with no amount is not confirmed");
+    console.log("ok model path: vague wording marked confirmed is downgraded to unclear");
 
     let n = 0;
     stub(() => reply(n++ === 0 ? "not json" : JSON.stringify({ items: [{ param: "scope", status: "confirmed", quote: "5 pages" }] })));

@@ -22,9 +22,10 @@ export const WEIGHTS: Record<ProjectType, Record<Param, number>> = {
 
 export function detectProjectType(text: string): ProjectType {
   const t = text.toLowerCase();
-  if (/\b(logo|brand identity|branding|brand kit)\b/.test(t)) return "branding";
-  if (/\b(app|application|android|ios|mobile app)\b/.test(t)) return "app";
-  if (/\b(website|web site|landing page|web page|webpage|portfolio|store|shop)\b/.test(t)) return "website";
+  // Native-script words have no \b boundaries in JS regex, so they are listed as plain alternatives.
+  if (/\b(logo|brand identity|branding|brand kit)\b|लोगो|ब्रांड|லோகோ|பிராண்ட்/.test(t)) return "branding";
+  if (/\b(app|application|android|ios|mobile app)\b|ऐप|एप्लिकेशन|ஆப்|செயலி/.test(t)) return "app";
+  if (/\b(website|web site|site|landing page|web page|webpage|portfolio|store|shop|e-?commerce)\b|वेबसाइट|वेब साइट|வெப்சைட்|இணையதள|வலைத்தள/.test(t)) return "website";
   return "other";
 }
 

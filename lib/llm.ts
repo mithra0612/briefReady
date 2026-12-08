@@ -5,7 +5,15 @@ import { PARAMS } from "./rubric";
 // Set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL. Without them the app uses the local engine.
 const SYSTEM = `You extract evidence from a client's project request. You never invent anything.
 Return JSON only: {"items":[{"param":"...","status":"confirmed|unclear|missing","quote":"..."}]}
-Parameters: deliverables, scope, style, timeline, budget, content, done, revisions.
+Parameters:
+- deliverables: what to build or hand over (website, app, logo) and features (payments, login)
+- scope: size, such as number of pages, screens, sections or products ("5 pages", "like X but small")
+- style: look and feel, reference brands, colours ("modern", "simple", "like Myntra")
+- timeline: dates and urgency ("by 15 Jan", "ASAP")
+- budget: money, or a question or deferral about cost
+- content: who provides text, photos, logo
+- done: what must work at launch for the job to count as finished
+- revisions: number of change rounds
 Rules:
 - "quote" must be copied exactly, character for character, from the request. No paraphrase, no translation.
 - confirmed = the client clearly stated it. unclear = the client said something vague (modern, quickly, simple, like X). missing = not mentioned.
