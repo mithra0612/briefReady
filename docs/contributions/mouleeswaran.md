@@ -5,9 +5,7 @@ GitHub: MOULEESWARAN-25. This file covers only my own part. Madhumithra's work o
 
 ## Round 1
 
-> **PLACEHOLDER, not filled in yet.** I have not yet written down what I did in Round 1.
-> Only things I did myself and can confirm will go here (for example research, plan, samples, slides).
-> Use of any AI tools in Round 1 will also be stated here.
+In Round 1 our team made a presentation (PPT) only. No code was written in Round 1; all development started in Round 2.
 
 ## Round 2
 
