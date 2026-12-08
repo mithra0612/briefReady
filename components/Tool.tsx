@@ -1,220 +1,242 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Analysis, Lang, Param, VerifiedItem } from "@/lib/types";
-import { redact, restore, type Redaction } from "@/lib/redact";
+import type { Analysis, Lang, Param, Question, Status } from "@/lib/types";
+import { redact, restore } from "@/lib/redact";
 import { SAMPLES } from "@/lib/samples";
 import { LABELS, PARAMS } from "@/lib/rubric";
 import { clientMessage, questionText } from "@/lib/questions";
-import { buildBrief } from "@/lib/brief";
+import { briefFields, briefText, paramState, PROPOSED_EXTRAS } from "@/lib/brief";
 import { REPLY_MARKER } from "@/lib/reply";
 
-type Step = "input" | "privacy" | "result";
-type ResultTab = "diagnosis" | "questions" | "brief";
-
-interface ParsedAnswer {
-  label: string;
-  value: string;
-  param?: Param;
-}
-
+const MAX = 4000;
 const LANG_NAMES: Record<Lang, string> = { en: "English", ta: "Tanglish", hi: "Hinglish", mr: "Marathi" };
-const FEATURED_SAMPLE_IDS = ["s2", "s3", "s4"];
-const PROPOSED_EXTRAS = [
-  "Hosting & domain setup",
-  "Source files & asset handoff",
-  "Post-launch revision rounds",
-];
 
+type View = "input" | "result";
+interface ParsedAnswer { label: string; value: string; param?: Param }
+interface Field { value: string; base: string; edited: boolean; stale: boolean }
+interface RunOpts { sampleId?: string; rawAfter: string; prev?: { readiness: number; scores: Record<Param, number> } }
+
+// base64url JSON, used for links. Links put the payload after "#", which browsers never send to a server.
 function b64(obj: unknown) {
   return btoa(unescape(encodeURIComponent(JSON.stringify(obj)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-
-function decodeReplyParam(rawToken: string): ParsedAnswer[] | null {
+function unb64<T>(s: string): T | null {
   try {
-    const s = rawToken.replace(/-/g, "+").replace(/_/g, "/");
-    const j = JSON.parse(decodeURIComponent(escape(atob(s + "=".repeat((4 - (s.length % 4)) % 4)))));
-    if (!Array.isArray(j.a)) return null;
-    return j.a
-      .filter((x: { p?: string; v?: string }) => PARAMS.includes(x.p as Param) && typeof x.v === "string" && x.v.trim())
-      .map((x: { p: Param; v: string }) => ({ param: x.p, label: LABELS[x.p], value: x.v.trim() }));
-  } catch {
-    return null;
-  }
+    const t = s.replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(decodeURIComponent(escape(atob(t + "=".repeat((4 - (t.length % 4)) % 4))))) as T;
+  } catch { return null; }
 }
 
-function parseClientReply(input: string): { answers: ParsedAnswer[]; normalizedText: string } {
+function decodeReply(token: string): ParsedAnswer[] | null {
+  const j = unb64<{ a?: { p?: string; v?: string }[] }>(token);
+  if (!j || !Array.isArray(j.a)) return null;
+  return j.a
+    .filter((x) => PARAMS.includes(x.p as Param) && typeof x.v === "string" && x.v.trim())
+    .map((x) => ({ param: x.p as Param, label: LABELS[x.p as Param], value: x.v!.trim() }));
+}
+
+// Accepts a pasted reply link (/app#reply=... or ?reply=...) or the numbered text from the client page.
+function parseClientReply(input: string): { answers: ParsedAnswer[]; text: string } {
   const trimmed = input.trim();
-  if (!trimmed) return { answers: [], normalizedText: "" };
-
-  // Check if user pasted a /app?reply=... link
-  const linkMatch = trimmed.match(/[?&]reply=([A-Za-z0-9_-]+)/);
-  if (linkMatch) {
-    const decoded = decodeReplyParam(linkMatch[1]);
-    if (decoded && decoded.length > 0) {
-      // One answer per line, so the analyser can keep each answer whole.
-      const normalizedText = decoded.map((d, i) => `${i + 1}. ${d.label}: ${d.value}`).join("\n");
-      return { answers: decoded, normalizedText };
-    }
+  if (!trimmed) return { answers: [], text: "" };
+  const link = trimmed.match(/[?#&]reply=([A-Za-z0-9_-]+)/);
+  if (link) {
+    const decoded = decodeReply(link[1]);
+    if (decoded?.length) return { answers: decoded, text: decoded.map((d, i) => `${i + 1}. ${d.label}: ${d.value}`).join("\n") };
   }
-
-  // Parse numbered lines from /answer copy format: "1. Scope: 5-8 pages"
   const answers: ParsedAnswer[] = [];
   for (const line of trimmed.split(/\r?\n/)) {
     const m = line.match(/^\s*(?:\d+[.)]\s*)?([^:]{2,40}):\s*(.+)$/);
-    if (m) {
-      const label = m[1].trim();
-      const val = m[2].trim();
-      if (val && val !== "(no answer)") {
-        const matchedParam = PARAMS.find((p) => LABELS[p].toLowerCase() === label.toLowerCase());
-        answers.push({ label, value: val, param: matchedParam });
-      }
+    if (m && m[2].trim() && m[2].trim() !== "(no answer)") {
+      answers.push({ label: m[1].trim(), value: m[2].trim(), param: PARAMS.find((p) => LABELS[p].toLowerCase() === m[1].trim().toLowerCase()) });
     }
   }
-
-  return { answers, normalizedText: trimmed };
+  return { answers, text: trimmed };
 }
 
+const STATUS_TEXT: Record<Status, { icon: string; label: string }> = {
+  confirmed: { icon: "✓", label: "Confirmed" },
+  unclear: { icon: "?", label: "Unclear" },
+  missing: { icon: "○", label: "Missing" },
+};
+
+function StatusChip({ status, deferred }: { status: Status; deferred?: boolean }) {
+  const t = STATUS_TEXT[status];
+  return (
+    <span className={`chip chip-${status}`}>
+      <span aria-hidden>{t.icon}</span>
+      {t.label}{deferred ? " · left for later" : ""}
+    </span>
+  );
+}
+
+function Dots({ score, dark }: { score: number; dark?: boolean }) {
+  const fill = score >= 2 ? "bg-[rgb(var(--c-ok))]" : score === 1 ? "bg-[rgb(var(--c-warn))]" : "";
+  const fillDark = score >= 2 ? "bg-[#7FC79A]" : score === 1 ? "bg-flame" : "";
+  return (
+    <span role="img" aria-label={`Score ${score} of 3`} className="flex gap-1 shrink-0">
+      {[1, 2, 3].map((n) => (
+        <span key={n} className={`w-4 h-2 rounded-full ${score >= n ? (dark ? fillDark : fill) : dark ? "bg-white/15" : "bg-line"}`} />
+      ))}
+    </span>
+  );
+}
+
+const rowsFor = (s: string, min = 2) => Math.max(min, s.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 70)), 0));
+
 export default function Tool() {
-  const [step, setStep] = useState<Step>("input");
-  const [resultTab, setResultTab] = useState<ResultTab>("diagnosis");
+  const [view, setView] = useState<View>("input");
   const [raw, setRaw] = useState("");
   const [sampleId, setSampleId] = useState<string | undefined>();
-  const [showAllSamples, setShowAllSamples] = useState(false);
   const [names, setNames] = useState<string[]>([]);
   const [nameDraft, setNameDraft] = useState("");
-  const [red, setRed] = useState<Redaction | null>(null);
+  const [showPrivacy, setShowPrivacy] = useState(false);
   const [a, setA] = useState<Analysis | null>(null);
-  const [before, setBefore] = useState<number | null>(null);
+  const [analysedRaw, setAnalysedRaw] = useState("");
+  const [prev, setPrev] = useState<RunOpts["prev"]>();
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
+  const [lastRun, setLastRun] = useState<{ text: string; opts: RunOpts } | null>(null);
   const [lang, setLang] = useState<Lang>("en");
-  const [brief, setBrief] = useState("");
-  const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
+  const [picked, setPicked] = useState<Partial<Record<Param, boolean>>>({});
+  const [msgDraft, setMsgDraft] = useState<string | null>(null);
+  const [sender, setSender] = useState("");
   const [reply, setReply] = useState("");
-  const [appliedResponses, setAppliedResponses] = useState<ParsedAnswer[][]>([]);
-  const [linkInbox, setLinkInbox] = useState<ParsedAnswer[] | null>(null);
+  const [applied, setApplied] = useState<ParsedAnswer[][]>([]);
+  const [inbox, setInbox] = useState<ParsedAnswer[] | null>(null);
   const [showAI, setShowAI] = useState(false);
-  const [open, setOpen] = useState<{ word: string; readings: string[] } | null>(null);
-  const [copied, setCopied] = useState("");
+  const [openWord, setOpenWord] = useState<{ word: string; readings: string[] } | null>(null);
+  const [activeParam, setActiveParam] = useState<Param | null>(null);
+  const [fields, setFields] = useState<Record<Param, Field> | null>(null);
+  const [ticks, setTicks] = useState<Record<string, boolean>>({});
+  const [toast, setToast] = useState("");
+  const [canShare, setCanShare] = useState(false);
   const top = useRef<HTMLDivElement>(null);
+  const mounted = useRef(false);
 
-  // Check for incoming ?reply= payload from /answer link
+  // Privacy check runs locally, live, before anything is sent.
+  const red = useMemo(() => (raw.trim() ? redact(raw.slice(0, MAX), names) : null), [raw, names]);
+  const map = red?.map ?? {};
+  const shown = (s: string) => (showAI ? s : restore(s, map));
+  const real = (s: string) => restore(s, map);
+
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const sp = new URLSearchParams(window.location.search);
-    const rToken = sp.get("reply");
-    if (rToken) {
-      const decoded = decodeReplyParam(rToken);
-      if (decoded && decoded.length > 0) {
-        setLinkInbox(decoded);
+    setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
+    const token = new URLSearchParams(window.location.hash.slice(1)).get("reply") ?? new URLSearchParams(window.location.search).get("reply");
+    if (token) {
+      const decoded = decodeReply(token);
+      if (decoded?.length) {
+        setInbox(decoded);
         setReply(decoded.map((d, i) => `${i + 1}. ${d.label}: ${d.value}`).join("\n"));
       }
     }
   }, []);
 
   useEffect(() => {
-    if (a) {
-      setBrief(buildBrief(a));
-      const init: Record<string, boolean> = {};
-      a.checklist.forEach((c) => { init[`confirmed:${c}`] = false; });
-      PROPOSED_EXTRAS.forEach((e) => { init[`proposed:${e}`] = false; });
-      setCheckedItems(init);
-    }
+    if (!mounted.current) { mounted.current = true; return; } // no jump on first load
+    top.current?.scrollIntoView({ block: "start" });
+  }, [view]);
+
+  // New analysis: rebuild brief fields, but keep anything the user edited.
+  useEffect(() => {
+    if (!a) return;
+    const gen = briefFields(a);
+    setFields((old) => {
+      const next = {} as Record<Param, Field>;
+      for (const p of PARAMS) {
+        const base = real(gen[p]);
+        const o = old?.[p];
+        next[p] = o?.edited ? { ...o, base, stale: o.base !== base } : { value: base, base, edited: false, stale: false };
+      }
+      return next;
+    });
+    setPicked(Object.fromEntries(a.questions.map((q) => [q.param, q.kind === "must"])));
+    setMsgDraft(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [a]);
 
-  useEffect(() => {
-    top.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [step]);
-
-  const parsedReply = useMemo(() => parseClientReply(reply), [reply]);
-
-  const toPrivacy = (text = raw, nm = names) => {
-    const trimmed = text.trim();
-    if (trimmed.length < 3) {
-      setErr("Please paste at least 3 characters of a client request.");
-      return;
-    }
-    setRed(redact(text.slice(0, 4000), nm));
-    setStep("privacy");
-    setErr("");
+  const say = (s: string) => { setToast(s); setTimeout(() => setToast(""), 2000); };
+  const copy = async (s: string, done: string) => {
+    try { await navigator.clipboard.writeText(s); say(done); }
+    catch { say("Copy failed. Select the text and copy it by hand."); }
   };
 
-  async function run(text: string, sid?: string, keepBefore?: number | null) {
+  async function run(text: string, opts: RunOpts) {
     setLoading(true);
     setErr("");
+    setLastRun({ text, opts });
     try {
       const res = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: text.slice(0, 4000), sampleId: sid }),
+        body: JSON.stringify({ text: text.slice(0, MAX), sampleId: opts.sampleId }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "failed");
-      setBefore(keepBefore ?? null);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "The analysis failed. Please try again.");
+      setRaw(opts.rawAfter);
+      setAnalysedRaw(opts.rawAfter);
+      setPrev(opts.prev);
       setA(data as Analysis);
-      setStep("result");
-      setResultTab("diagnosis");
-      setOpen(null);
+      setOpenWord(null);
+      setView("result");
+      return true;
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Something went wrong.");
+      setErr(e instanceof Error && e.message !== "Failed to fetch" ? e.message : "Could not reach the server. Check your connection and try again.");
+      return false;
     } finally {
       setLoading(false);
     }
   }
 
+  function analyse() {
+    if (raw.trim().length < 3 || !red) { setErr("Please paste at least 3 characters of a client request."); return; }
+    run(red.redacted, { sampleId, rawAfter: raw });
+  }
+
+  function runSample(id: string) {
+    const s = SAMPLES.find((x) => x.id === id)!;
+    setSampleId(s.id); setNames([]); setApplied([]); setFields(null);
+    run(redact(s.text).redacted, { sampleId: s.id, rawAfter: s.text });
+  }
+
   function addName() {
     const n = nameDraft.trim();
-    if (!n) return;
-    const nm = [...names, n];
-    setNames(nm);
+    if (n && !names.includes(n)) setNames([...names, n]);
     setNameDraft("");
-    toPrivacy(raw, nm);
+    setShowPrivacy(true);
   }
 
-  async function sendReply() {
-    if (!a || !reply.trim()) return;
-    const { answers, normalizedText } = parsedReply;
-    const combined = `${raw}\n\n${REPLY_MARKER}\n${normalizedText}`;
-    const r = redact(combined.slice(0, 4000), names);
-    if (answers.length > 0) {
-      setAppliedResponses((prev) => [...prev, answers]);
-    } else {
-      setAppliedResponses((prev) => [...prev, [{ label: "Client note", value: normalizedText }]]);
+  function startOver() {
+    setView("input"); setA(null); setPrev(undefined); setRaw(""); setSampleId(undefined); setErr("");
+    setApplied([]); setFields(null); setTicks({}); setReply(""); setShowAI(false); setAnalysedRaw("");
+  }
+
+  const parsedReply = useMemo(() => parseClientReply(reply), [reply]);
+
+  async function applyReply() {
+    if (!a || !parsedReply.text) return;
+    const combined = `${raw}\n\n${REPLY_MARKER}\n${parsedReply.text}`;
+    const ok = await run(redact(combined.slice(0, MAX), names).redacted, { rawAfter: combined, prev: { readiness: a.readiness, scores: a.scores } });
+    if (ok) {
+      setApplied((x) => [...x, parsedReply.answers.length ? parsedReply.answers : [{ label: "Client note", value: parsedReply.text }]]);
+      setReply(""); setInbox(null); setSampleId(undefined);
+      say("Client reply applied and scored again");
     }
-    setRaw(combined);
-    setRed(r);
-    setSampleId(undefined);
-    setReply("");
-    setLinkInbox(null);
-    await run(r.redacted, undefined, a.readiness);
   }
 
-  const copy = async (key: string, s: string) => {
-    try {
-      await navigator.clipboard.writeText(s);
-      setCopied(key);
-      setTimeout(() => setCopied(""), 1500);
-    } catch { /* ignore */ }
-  };
-
-  const map = red?.map ?? {};
-  const shown = (s: string) => (showAI ? s : restore(s, map));
-
-  // Build highlighted segments from verified items and vague phrases.
+  // Marked-up request: verified quotes first, then vague words not already covered.
   const segments = useMemo(() => {
     if (!a) return [];
-    type R = { start: number; end: number; kind: "confirmed" | "unclear" | "missing"; readings?: string[]; word?: string };
+    type R = { start: number; end: number; kind: Status; param?: Param; readings?: string[] };
     const ranges: R[] = [];
     const taken = (s: number, e: number) => ranges.some((r) => s < r.end && e > r.start);
-    for (const it of a.items as VerifiedItem[]) {
+    for (const it of a.items) {
       if (it.quote && it.start !== undefined && it.end !== undefined && !taken(it.start, it.end)) {
         const v = a.vague.find((h) => h.start < it.end! && h.end > it.start!);
-        ranges.push({ start: it.start, end: it.end, kind: it.status, readings: v?.readings, word: it.quote });
+        ranges.push({ start: it.start, end: it.end, kind: it.status, param: it.param, readings: v?.readings });
       }
     }
-    for (const h of a.vague) {
-      if (!taken(h.start, h.end)) ranges.push({ start: h.start, end: h.end, kind: "unclear", readings: h.readings, word: h.word });
-    }
+    for (const h of a.vague) if (!taken(h.start, h.end)) ranges.push({ start: h.start, end: h.end, kind: "unclear", readings: h.readings });
     ranges.sort((x, y) => x.start - y.start);
     const out: { text: string; r?: R }[] = [];
     let p = 0;
@@ -228,711 +250,505 @@ export default function Tool() {
     return out;
   }, [a]);
 
+  const chosen: Question[] = a ? a.questions.filter((q) => picked[q.param]) : [];
+  const autoMessage = a ? real(clientMessage(chosen, lang)) : "";
+  const message = msgDraft ?? autoMessage;
+  const mustCount = a ? a.questions.filter((q) => q.kind === "must").length : 0;
+
   const tapUrl = () => {
     if (!a || typeof window === "undefined") return "";
-    const q = a.questions.map((x) => ({ p: x.param, u: x.unclearQuote ? shown(x.unclearQuote) : undefined }));
-    return `${window.location.origin}/answer?d=${b64({ l: lang, q })}`;
+    const q = chosen.map((x) => ({ p: x.param, u: x.unclearQuote ? real(x.unclearQuote) : undefined }));
+    return `${window.location.origin}/answer#d=${b64({ l: lang, q, n: sender.trim() || undefined })}`;
   };
 
-  const tint = (n: number) => (n >= 3 ? "bg-[#15803D]" : n === 2 ? "bg-[#4ADE80]" : n === 1 ? "bg-[#F59E0B]" : "bg-[#EF4444]/80");
+  const checklist = a ? [
+    ...a.checklist.map((c) => ({ key: `c:${c}`, label: real(c), confirmed: true })),
+    ...PROPOSED_EXTRAS.map((e) => ({ key: `p:${e}`, label: e, confirmed: false })),
+  ] : [];
 
-  const featuredSamples = SAMPLES.filter((s) => FEATURED_SAMPLE_IDS.includes(s.id));
-  const extraSamples = SAMPLES.filter((s) => !FEATURED_SAMPLE_IDS.includes(s.id));
-  const visibleSamples = showAllSamples ? SAMPLES : featuredSamples;
+  const fullBrief = a && fields ? briefText({
+    projectType: a.projectType,
+    readiness: a.readiness,
+    fields: Object.fromEntries(PARAMS.map((p) => [p, fields[p].value])) as Record<Param, string>,
+    checklist: checklist.map((c) => ({ label: c.label, confirmed: c.confirmed, ticked: !!ticks[c.key] })),
+    openQuestions: a.questions.map((q) => real(questionText(q, "en"))),
+  }) : "";
 
-  const mustQuestions = a ? a.questions.filter((q) => q.kind === "must") : [];
-  const goodQuestions = a ? a.questions.filter((q) => q.kind === "good") : [];
+  const download = () => {
+    const u = URL.createObjectURL(new Blob([fullBrief], { type: "text/plain;charset=utf-8" }));
+    const l = document.createElement("a");
+    l.href = u; l.download = "briefready-draft.txt"; l.click();
+    URL.revokeObjectURL(u);
+    say("Brief downloaded");
+  };
+
+  const focusParam = (p: Param) => {
+    setActiveParam(p);
+    document.getElementById(`row-${p}`)?.scrollIntoView({ block: "center" });
+  };
+
+  const sourceLabel = a ? (a.engine === "model" ? "Model" : a.engine === "sample" ? "Sample" : "Local rules") : "";
+  const changed = raw !== analysedRaw;
 
   return (
     <div ref={top} className="scroll-mt-24">
-      {/* Top workflow stepper */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4 mb-8">
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3 font-mono text-[11px] uppercase tracking-[0.14em] text-muted">
-          {(["input", "privacy", "result"] as Step[]).map((s, i) => {
-            const active = step === s;
-            const done = (step === "privacy" && i === 0) || (step === "result" && i < 2);
-            const canClick = (s === "input") || (s === "privacy" && !!red) || (s === "result" && !!a);
-            return (
-              <button
-                key={s}
-                type="button"
-                disabled={!canClick}
-                onClick={() => canClick && setStep(s)}
-                className={`flex items-center gap-2 min-h-[36px] px-1 transition ${active ? "text-ink font-semibold" : done ? "text-ink/75 hover:text-ink" : "opacity-45 cursor-not-allowed"}`}
-              >
-                <span className={`grid place-items-center w-6 h-6 rounded-full text-[11px] ${active ? "bg-ink text-white" : done ? "bg-ink/10 text-ink" : "border border-line"}`}>
-                  {done ? "✓" : i + 1}
-                </span>
-                <span>{s === "input" ? "1. Paste request" : s === "privacy" ? "2. Privacy shield" : "3. Brief workspace"}</span>
-                {i < 2 && <span className="hidden sm:inline-block w-6 h-px bg-line ml-1" />}
-              </button>
-            );
-          })}
-        </div>
-
-        {step !== "input" && (
-          <button
-            type="button"
-            className="text-[13px] text-muted hover:text-ink underline underline-offset-4"
-            onClick={() => { setStep("input"); setA(null); setBefore(null); setRaw(""); setRed(null); setErr(""); setAppliedResponses([]); }}
-          >
-            New request
-          </button>
-        )}
-      </div>
-
-      {/* Incoming client link response banner if opened via /app?reply=... */}
-      {linkInbox && step === "input" && (
-        <div className="max-w-3xl mx-auto mb-6 rounded-2xl border border-accent/30 bg-tint p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <p className="eyebrow !text-accent">Client response received via link</p>
-            <button type="button" className="text-[12px] text-muted underline" onClick={() => setLinkInbox(null)}>Dismiss</button>
-          </div>
-          <div className="grid sm:grid-cols-2 gap-2.5 mb-3">
-            {linkInbox.map((item, idx) => (
-              <div key={idx} className="rounded-xl bg-white border border-line px-3.5 py-2.5">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-muted">{item.label}</p>
-                <p className="text-[14px] font-medium mt-0.5">{item.value}</p>
-              </div>
-            ))}
-          </div>
-          <p className="text-[13px] text-muted">
-            Paste or select the original project request below to merge these answers and calculate the updated clarity score.
-          </p>
-        </div>
+      <div aria-live="polite" role="status" className="sr-only">{toast}</div>
+      {toast && (
+        <div aria-hidden className="fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 z-40 rounded-xl bg-ink text-white px-4 py-2.5 text-[14px] shadow-lg">{toast}</div>
       )}
 
       {err && (
-        <div role="alert" className="mb-6 rounded-xl border border-missing/30 bg-red-50 px-4 py-3 text-[14px] text-missing flex items-center justify-between gap-3">
+        <div role="alert" className="mb-6 rounded-xl border border-missing/40 bg-white px-4 py-3 text-[15px] text-missing flex flex-wrap items-center justify-between gap-3">
           <span>{err}</span>
-          <button type="button" className="text-missing/80 hover:text-missing text-[12px] underline" onClick={() => setErr("")}>Dismiss</button>
+          <span className="flex gap-2">
+            {lastRun && <button type="button" className="btn-ghost !min-h-[40px]" onClick={() => run(lastRun.text, lastRun.opts)} disabled={loading}>Try again</button>}
+            <button type="button" className="btn-link !text-missing" onClick={() => setErr("")}>Dismiss</button>
+          </span>
         </div>
       )}
 
-      {/* STEP 1: INPUT */}
-      {step === "input" && (
-        <div className="max-w-3xl mx-auto space-y-6">
-          <div className="card-light p-6 sm:p-8">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <label htmlFor="req" className="eyebrow">Client message</label>
-              <span className={`font-mono text-[11px] ${raw.length > 4000 ? "text-missing font-medium" : "text-muted"}`}>
-                {raw.length.toLocaleString()} / 4,000 chars
-              </span>
+      {/* ---------- INPUT ---------- */}
+      {view === "input" && (
+        <div className="max-w-3xl mx-auto space-y-5 reveal">
+          {inbox && (
+            <div className="rounded-2xl border border-accent/40 bg-tint p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <p className="eyebrow">Client answers received</p>
+                <button type="button" className="btn-link" onClick={() => setInbox(null)}>Dismiss</button>
+              </div>
+              <ul className="grid sm:grid-cols-2 gap-2 mb-3">
+                {inbox.map((item, i) => (
+                  <li key={i} className="rounded-xl bg-white border border-line px-3.5 py-2.5">
+                    <p className="font-mono text-[11px] uppercase tracking-wider text-muted">{item.label}</p>
+                    <p className="text-[15px] font-medium mt-0.5">{item.value}</p>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[14px] text-muted">Nothing is stored, so the original request is not saved with these answers. Paste the original request below and analyse it; the answers will be waiting in the &ldquo;Client replied?&rdquo; box.</p>
             </div>
+          )}
 
+          <div className="card-light p-5 sm:p-7">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <label htmlFor="req" className="text-[16px] font-semibold">Paste the client&apos;s message</label>
+              <span className={`font-mono text-[12px] ${raw.length > MAX ? "text-missing font-medium" : "text-muted"}`}>{raw.length.toLocaleString()} / 4,000</span>
+            </div>
             <textarea
               id="req"
               value={raw}
               onChange={(e) => { setRaw(e.target.value); setSampleId(undefined); if (err) setErr(""); }}
-              rows={8}
-              placeholder="Paste a WhatsApp, email or chat message here. English, Tamil, Hindi, Marathi, Tanglish, or Hinglish all work."
-              className="w-full resize-y rounded-xl bg-white border border-line p-4 text-[16px] leading-relaxed outline-none focus:border-ink"
+              onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") analyse(); }}
+              rows={7}
+              aria-describedby="req-help"
+              placeholder="For example: Build a modern website quickly."
+              className="field resize-y"
             />
+            <p id="req-help" className="text-[13px] text-muted mt-2">WhatsApp, email or chat. English, Tamil, Hindi, Tanglish, Hinglish or Marathi in English letters.</p>
+            {raw.length > MAX && <p className="mt-2 text-[14px] text-missing">Only the first 4,000 characters will be analysed.</p>}
 
-            {raw.length > 4000 && (
-              <p className="mt-2 text-[13px] text-missing">
-                Messages over 4,000 characters will be trimmed to the first 4,000 characters before analysis.
-              </p>
-            )}
-
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
-              <p className="text-[13px] text-muted">
-                Next: phones, emails, links, and names are masked locally in your browser.
-              </p>
-              <button
-                type="button"
-                className="btn min-h-[44px]"
-                disabled={raw.trim().length < 3}
-                onClick={() => toPrivacy()}
-              >
-                Review privacy &amp; analyse <span aria-hidden>→</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Compact sample strip */}
-          <div className="flex flex-wrap items-center gap-2 px-1">
-            <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted mr-1">Try a sample:</span>
-            {visibleSamples.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => { setRaw(s.text); setSampleId(s.id); setNames([]); toPrivacy(s.text, []); }}
-                className="pill hover:border-ink transition text-[13px] min-h-[36px] gap-2"
-              >
-                <span>{s.label}</span>
-                <span className="font-mono text-[10px] text-muted">{s.lang}</span>
-              </button>
-            ))}
-            {extraSamples.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowAllSamples(!showAllSamples)}
-                className="text-[12px] text-muted hover:text-ink underline underline-offset-4 px-2 min-h-[36px]"
-              >
-                {showAllSamples ? "Fewer samples" : `+${extraSamples.length} more`}
-              </button>
-            )}
-          </div>
-
-          {/* Product capabilities summary */}
-          <div className="grid sm:grid-cols-3 gap-3 pt-2">
-            {[
-              ["Local Privacy Shield", "Emails, phones, links & names are masked in your browser before anything is sent."],
-              ["Quote-Verified Diagnosis", "Separates Confirmed, Unclear, and Missing details using only exact client quotes."],
-              ["Ranked Questions & Brief", "Scores 8 parameters, drafts client questions in their language, and builds an editable brief."],
-            ].map(([title, desc]) => (
-              <div key={title} className="rounded-xl border border-line bg-paper p-4">
-                <p className="text-[14px] font-semibold text-ink">{title}</p>
-                <p className="text-[13px] text-muted mt-1 leading-relaxed">{desc}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* STEP 2: PRIVACY SHIELD */}
-      {step === "privacy" && red && (
-        <div className="grid lg:grid-cols-[1.45fr_1fr] gap-6 items-start">
-          <div className="card-light p-6 sm:p-8">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <p className="eyebrow">Step 2 · Privacy preview</p>
-              <span className="pill font-mono text-[11px]">
-                {red.hits.length === 0 ? "0 items hidden" : `${red.hits.length} item${red.hits.length === 1 ? "" : "s"} hidden locally`}
-              </span>
-            </div>
-            <p className="text-[14px] text-muted mb-4">
-              This is the exact redacted text sent for analysis. Nothing is stored on any server.
-            </p>
-
-            <div className="rounded-xl bg-white border border-line p-4">
-              <p className="whitespace-pre-wrap text-[16px] leading-[1.9]">
-                {red.redacted.split(/(\[(?:PERSON|COMPANY|PHONE|EMAIL|LINK)_\d+\])/g).map((part, i) =>
-                  /^\[/.test(part) ? <span key={i} className="mark-ph">{part}</span> : <span key={i}>{part}</span>
-                )}
-              </p>
-            </div>
-
-            <div className="mt-5 flex flex-wrap gap-2 items-center">
-              <input
-                value={nameDraft}
-                onChange={(e) => setNameDraft(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && addName()}
-                placeholder="Missed a name or brand? Type to hide"
-                className="rounded-xl border border-line bg-white px-4 py-2 text-[14px] outline-none focus:border-ink w-full sm:w-72 min-h-[44px]"
-              />
-              <button type="button" className="btn-ghost min-h-[44px]" onClick={addName}>Hide word</button>
-            </div>
-
-            <div className="mt-6 pt-5 border-t border-line flex flex-wrap items-center justify-between gap-3">
-              <button type="button" className="btn-ghost min-h-[44px]" onClick={() => setStep("input")}>← Edit request</button>
-              <button
-                type="button"
-                className="btn min-h-[44px]"
-                disabled={loading}
-                onClick={() => run(red.redacted, sampleId)}
-              >
-                {loading ? "Analysing request…" : "Looks safe, analyse"}
-                {!loading && <span aria-hidden>→</span>}
-              </button>
-            </div>
-          </div>
-
-          <aside className="card-dark p-6">
-            <p className="eyebrow !text-paper/65 mb-4">Masked before sending</p>
-            {red.hits.length === 0 ? (
-              <p className="text-[14px] text-paper/80 leading-relaxed">
-                No emails, phone numbers, links, or obvious names were detected. If there is a client or company name in the text, type it on the left to hide it.
-              </p>
-            ) : (
-              <ul className="space-y-2">
-                {red.hits.map((h) => (
-                  <li key={h.placeholder} className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.07] px-4 py-2.5 text-[14px]">
-                    <span className="font-mono text-[12px] text-paper/70">{h.placeholder}</span>
-                    <span className="truncate">{h.original}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="text-[12px] text-paper/55 mt-5 leading-relaxed">
-              Placeholders are restored only in your browser for display. Pattern matching catches phones, emails, and links reliably; names can slip through, so this check always runs first.
-            </p>
-          </aside>
-        </div>
-      )}
-
-      {/* STEP 3: ANALYSIS WORKSPACE */}
-      {step === "result" && a && (
-        <div className="grid lg:grid-cols-[1.55fr_1fr] gap-6 items-start">
-          {/* Main Workspace Column */}
-          <div className="space-y-5 min-w-0">
-            {/* Before -> After banner after answer loop */}
-            {before !== null && (
-              <div className="rounded-xl border border-accent/30 bg-tint px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            {/* Privacy check, before anything is sent */}
+            <div className="mt-4 rounded-xl border border-line bg-cream p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[14px]">
-                  <span className="font-semibold">Brief updated from client response:</span>{" "}
-                  Readiness moved from <span className="font-mono font-semibold">{before}%</span> to{" "}
-                  <span className="font-mono font-semibold">{a.readiness}%</span>.
+                  <span className="font-semibold">Privacy check: </span>
+                  {!red ? "phones, emails, links and names are hidden in your browser before sending."
+                    : red.hits.length === 0 ? "nothing to hide was found."
+                    : `${red.hits.length} item${red.hits.length === 1 ? "" : "s"} will be hidden before sending.`}
                 </p>
-                <span className="pill font-mono text-[11px]">
-                  {a.readiness > before ? `+${a.readiness - before}% clearer` : "Re-scored"}
-                </span>
-              </div>
-            )}
-
-            {/* Feature Workspace Tabs */}
-            <div role="tablist" aria-label="BriefReady workspace views" className="flex flex-wrap gap-2 border-b border-line pb-3">
-              {[
-                { id: "diagnosis" as ResultTab, label: "1. Diagnosis", badge: `${a.vague.length + a.clashes.length} flags` },
-                { id: "questions" as ResultTab, label: "2. Ask Client & Responses", badge: `${a.questions.length} open` },
-                { id: "brief" as ResultTab, label: "3. Draft Brief", badge: `${a.checklist.length} deliverables` },
-              ].map((t) => {
-                const active = resultTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    role="tab"
-                    type="button"
-                    aria-selected={active}
-                    onClick={() => setResultTab(t.id)}
-                    className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-[14px] min-h-[44px] transition ${
-                      active ? "bg-ink text-white font-medium" : "bg-white border border-line text-ink hover:border-ink"
-                    }`}
-                  >
-                    <span>{t.label}</span>
-                    <span className={`font-mono text-[11px] px-2 py-0.5 rounded-md ${active ? "bg-white/15 text-white" : "bg-paper text-muted"}`}>
-                      {t.badge}
-                    </span>
+                {red && (
+                  <button type="button" className="btn-link" aria-expanded={showPrivacy} aria-controls="privacy-preview" onClick={() => setShowPrivacy(!showPrivacy)}>
+                    {showPrivacy ? "Hide preview" : "See exactly what is sent"}
                   </button>
-                );
-              })}
+                )}
+              </div>
+              {red && showPrivacy && (
+                <div id="privacy-preview" className="mt-3 space-y-3">
+                  <p className="whitespace-pre-wrap text-[15px] leading-[1.9] rounded-lg bg-white border border-line p-3">
+                    {red.redacted.split(/(\[(?:PERSON|COMPANY|PHONE|EMAIL|LINK)_\d+\])/g).map((part, i) =>
+                      /^\[/.test(part) ? <span key={i} className="mark-ph" title={map[part]}>{part}</span> : <span key={i}>{part}</span>)}
+                  </p>
+                  {red.hits.length > 0 && (
+                    <ul className="flex flex-wrap gap-2 text-[13px]">
+                      {red.hits.map((h) => <li key={h.placeholder} className="pill gap-2"><span className="font-mono text-muted">{h.placeholder}</span>{h.original}</li>)}
+                    </ul>
+                  )}
+                </div>
+              )}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <label htmlFor="hide" className="sr-only">Name or word to hide</label>
+                <input id="hide" value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addName()}
+                  placeholder="Add a name, brand or place to hide" className="field !py-2 sm:max-w-xs" />
+                <button type="button" className="btn-ghost" onClick={addName} disabled={!nameDraft.trim()}>Hide it</button>
+              </div>
+              {names.length > 0 && (
+                <ul className="mt-2 flex flex-wrap gap-2" aria-label="Words you chose to hide">
+                  {names.map((n) => (
+                    <li key={n}><button type="button" className="pill gap-2 min-h-[36px] hover:border-ink" onClick={() => setNames(names.filter((x) => x !== n))} aria-label={`Stop hiding ${n}`}>{n} <span aria-hidden>×</span></button></li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-[13px] text-muted mt-2">Names are found by pattern and can be missed, especially names without &ldquo;Hi&rdquo; or &ldquo;I&apos;m&rdquo; before them. Check the preview.</p>
             </div>
 
-            {/* TAB 1: DIAGNOSIS (Marked-up request, Vague-word decoder, Clashes, Verifier proof) */}
-            {resultTab === "diagnosis" && (
-              <div className="space-y-5">
-                <section className="card-light p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                    <p className="eyebrow">Marked-up request</p>
-                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                      <span className="mark-confirmed">Confirmed</span>
-                      <span className="mark-unclear">Unclear</span>
-                      <span className="mark-missing">Deferred</span>
-                      <button
-                        type="button"
-                        className="ml-1 text-muted hover:text-ink underline underline-offset-4 min-h-[32px]"
-                        onClick={() => setShowAI(!showAI)}
-                      >
-                        {showAI ? "Show restored text" : "Show what the AI saw"}
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+              {a && !changed ? <button type="button" className="btn-link" onClick={() => setView("result")}>← Back to results</button> : <span className="hidden sm:inline text-[13px] text-muted">Ctrl + Enter to analyse</span>}
+              <button type="button" className="btn w-full sm:w-auto" disabled={raw.trim().length < 3 || loading} onClick={analyse} aria-busy={loading}>
+                {loading ? "Analysing…" : <>Analyse request <span aria-hidden>→</span></>}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <p className="text-[14px] text-muted mb-2">No message to hand? Try one. Each runs straight away.</p>
+            <ul className="flex flex-wrap gap-2">
+              {SAMPLES.map((s) => (
+                <li key={s.id}>
+                  <button type="button" onClick={() => runSample(s.id)} disabled={loading} className="pill min-h-[44px] gap-2 hover:border-ink disabled:opacity-50 text-[14px]">
+                    <span>{s.label}</span><span className="font-mono text-[11px] text-muted">{s.lang}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- RESULT ---------- */}
+      {view === "result" && a && fields && (
+        <div className="reveal pb-24 lg:pb-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+            <div className="flex flex-wrap items-center gap-1">
+              <button type="button" className="btn-link" onClick={() => setView("input")}>← Edit request</button>
+              <button type="button" className="btn-link" onClick={startOver}>New request</button>
+            </div>
+            <span className="pill font-mono text-[12px]" title={a.engine === "model" ? `Model: ${a.model ?? "configured model"}` : undefined}>
+              Source: {sourceLabel}{a.engine === "model" && a.model ? ` · ${a.model}` : ""}
+            </span>
+          </div>
+
+          {a.modelFailed && (
+            <p className="mb-4 rounded-xl border border-line bg-white px-4 py-3 text-[14px]">The AI model could not be reached or gave an unusable answer, so the built-in rules were used. Results may be less complete; quotes are still verified.</p>
+          )}
+
+          {prev && (
+            <div className="mb-5 rounded-xl border border-accent/40 bg-tint px-5 py-3.5 text-[15px]">
+              <span className="font-semibold">Client reply applied.</span> Readiness went from <span className="font-mono font-semibold">{prev.readiness}%</span> to <span className="font-mono font-semibold">{a.readiness}%</span>.
+              {" "}Changed points are marked below.
+            </div>
+          )}
+
+          <div className="grid lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-6 items-start">
+            {/* Left: score and the original message, side by side with the review */}
+            <aside className="space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-auto lg:pb-2">
+              <div className="card-dark p-5 sm:p-6">
+                <div className="flex items-end justify-between gap-3">
+                  <div>
+                    <p className="font-mono text-[11px] uppercase tracking-wider text-white/70">Readiness</p>
+                    <p className="text-[56px] sm:text-[64px] leading-none font-semibold tracking-[-0.04em] mt-1">{a.readiness}<span className="text-[28px] text-white/60">%</span></p>
+                  </div>
+                  <p className="text-[14px] text-white/85 max-w-[13rem] text-right">
+                    {a.readiness < 40 ? "Not ready to quote. Ask the must-haves first." : a.readiness < 75 ? "Getting there. A few answers will settle it." : "Clear enough to quote and start."}
+                  </p>
+                </div>
+                <div className="h-2 rounded-full bg-white/15 mt-4 overflow-hidden" aria-hidden><div className="h-full bg-flame transition-all" style={{ width: `${a.readiness}%` }} /></div>
+                <ul className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-x-5">
+                  {PARAMS.map((p) => (
+                    <li key={p}>
+                      <button type="button" onClick={() => focusParam(p)} className="on-dark w-full flex items-center justify-between gap-3 min-h-[36px] text-[14px] text-white/90 hover:text-white">
+                        <span>{LABELS[p]}</span><Dots score={a.scores[p]} dark />
                       </button>
-                    </div>
-                  </div>
+                    </li>
+                  ))}
+                </ul>
+                <p className="font-mono text-[11px] text-white/60 mt-3">Scored 0 to 3 by fixed rules. The AI only supplies quotes.</p>
+              </div>
 
-                  <div className="rounded-xl bg-white border border-line p-4 sm:p-5">
-                    <p className="whitespace-pre-wrap text-[16px] leading-[2]">
-                      {segments.map((s, i) =>
-                        !s.r ? (
-                          <span key={i}>{shown(s.text)}</span>
-                        ) : s.r.kind === "unclear" && s.r.readings ? (
-                          <button
-                            key={i}
-                            type="button"
-                            className="mark-unclear"
-                            onClick={() => setOpen({ word: shown(s.text), readings: s.r!.readings! })}
-                          >
-                            {shown(s.text)}
-                          </button>
-                        ) : (
-                          <span
-                            key={i}
-                            className={s.r.kind === "confirmed" ? "mark-confirmed" : s.r.kind === "unclear" ? "mark-unclear" : "mark-missing"}
-                          >
-                            {shown(s.text)}
-                          </span>
-                        )
-                      )}
-                    </p>
-                  </div>
-
-                  {open ? (
-                    <div className="mt-4 rounded-xl bg-white border border-line p-4">
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <p className="text-[14px] font-semibold">Possible meanings for “{open.word}”</p>
-                        <button type="button" className="text-[12px] text-muted underline" onClick={() => setOpen(null)}>Close</button>
-                      </div>
-                      <ul className="grid sm:grid-cols-3 gap-2">
-                        {open.readings.map((r) => (
-                          <li key={r} className="pill !rounded-lg !px-3 !py-2 text-[13px]">{r}</li>
-                        ))}
-                      </ul>
-                      <p className="text-[12px] text-muted mt-2">
-                        Common interpretations, not confirmed facts. Confirm which one the client meant.
-                      </p>
-                    </div>
-                  ) : a.vague.length > 0 ? (
-                    <p className="mt-4 text-[13px] text-muted">
-                      Tip: Click any highlighted <span className="mark-unclear">unclear phrase</span> above to inspect 2–3 possible meanings.
-                    </p>
-                  ) : null}
-
-                  <div className="mt-4 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-2 font-mono text-[12px] text-muted">
-                    <span>{a.quotesVerified} of {a.quotesChecked} quotes verified verbatim</span>
-                    {a.quotesChecked > a.quotesVerified && (
-                      <span className="text-missing">{a.quotesChecked - a.quotesVerified} unverified quote(s) dropped</span>
-                    )}
-                  </div>
-                </section>
-
-                {/* Clash Detector */}
-                {a.clashes.length > 0 ? (
-                  <section className="rounded-2xl bg-amber-50 border border-amber-200 p-6">
-                    <p className="eyebrow mb-3 !text-amber-900">Contradictions detected ({a.clashes.length})</p>
-                    <ul className="space-y-2 text-[15px] text-amber-950">
-                      {a.clashes.map((c, i) => (
-                        <li key={i} className="leading-relaxed">{shown(c.message)}</li>
-                      ))}
-                    </ul>
-                  </section>
-                ) : (
-                  <div className="rounded-xl border border-line bg-paper px-5 py-3.5 text-[13px] text-muted">
-                    Clash detector: No conflicting requirements found in this message.
-                  </div>
-                )}
-
-                <div className="flex justify-end">
-                  <button type="button" className="btn min-h-[44px]" onClick={() => setResultTab("questions")}>
-                    Next: Questions &amp; client responses ({a.questions.length}) <span aria-hidden>→</span>
+              <section className="card-light p-5" aria-labelledby="orig-h">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <h2 id="orig-h" className="text-[16px] font-semibold">The client&apos;s message</h2>
+                  <button type="button" className="btn-link !min-h-[36px] text-[13px]" aria-pressed={showAI} onClick={() => setShowAI(!showAI)}>
+                    {showAI ? "Show real names" : "Show what the AI saw"}
                   </button>
                 </div>
-              </div>
-            )}
-
-            {/* TAB 2: ASK CLIENT & VIEW LINK RESPONSES */}
-            {resultTab === "questions" && (
-              <div className="space-y-5">
-                <section className="card-light p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-                    <div>
-                      <p className="eyebrow">Prioritised client questions</p>
-                      <p className="text-[13px] text-muted mt-1">Ranked by parameter weight and clarity gap.</p>
-                    </div>
-                    <div className="flex flex-wrap rounded-xl border border-line bg-white p-1 text-[13px]">
-                      {(["en", "ta", "hi", "mr"] as Lang[]).map((l) => (
-                        <button
-                          key={l}
-                          type="button"
-                          onClick={() => setLang(l)}
-                          className={`px-3 py-1 rounded-lg min-h-[34px] transition ${lang === l ? "bg-ink text-white font-medium" : "text-muted hover:text-ink"}`}
-                        >
-                          {LANG_NAMES[l]}
+                <div className="flex flex-wrap gap-1.5 mb-3" aria-label="Legend">
+                  <StatusChip status="confirmed" /><StatusChip status="unclear" /><StatusChip status="missing" deferred />
+                </div>
+                <p className="whitespace-pre-wrap text-[16px] leading-[1.9] rounded-xl bg-white border border-line p-4">
+                  {segments.map((s, i) => {
+                    if (!s.r) return <span key={i}>{shown(s.text)}</span>;
+                    const active = activeParam && s.r.param === activeParam ? " mark-active" : "";
+                    const label = s.r.kind === "confirmed" ? "Confirmed" : s.r.kind === "unclear" ? "Unclear" : "Left for later";
+                    if (s.r.kind === "unclear" && s.r.readings) {
+                      const word = shown(s.text);
+                      return (
+                        <button key={i} type="button" className={`mark-unclear${active}`} aria-expanded={openWord?.word === word}
+                          aria-label={`${word}, unclear. Show possible meanings`} onClick={() => setOpenWord(openWord?.word === word ? null : { word, readings: s.r!.readings! })}>
+                          {word}
                         </button>
-                      ))}
+                      );
+                    }
+                    return <span key={i} className={`mark-${s.r.kind}${active}`} title={label}><span className="sr-only">{label}: </span>{shown(s.text)}</span>;
+                  })}
+                </p>
+                <div aria-live="polite">
+                  {openWord ? (
+                    <div className="mt-3 rounded-xl border border-line bg-white p-4">
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <p className="text-[15px] font-semibold">&ldquo;{openWord.word}&rdquo; could mean</p>
+                        <button type="button" className="btn-link !min-h-[36px] text-[13px]" onClick={() => setOpenWord(null)}>Close</button>
+                      </div>
+                      <ul className="space-y-1.5 text-[15px] list-disc pl-5">{openWord.readings.map((r) => <li key={r}>{r}</li>)}</ul>
+                      <p className="text-[13px] text-muted mt-2">Common readings, not facts. Ask which one the client meant.</p>
                     </div>
-                  </div>
+                  ) : a.vague.length > 0 ? (
+                    <p className="mt-3 text-[13px] text-muted">Tap a <span className="mark-unclear">dotted</span> word to see what it could mean.</p>
+                  ) : null}
+                </div>
+                <p className="mt-3 pt-3 border-t border-line font-mono text-[12px] text-muted">
+                  {a.quotesVerified} of {a.quotesChecked} quotes found word for word in the message
+                  {a.quotesChecked > a.quotesVerified && <span className="text-missing"> · {a.quotesChecked - a.quotesVerified} invented quote(s) dropped</span>}
+                </p>
+                {showAI && (
+                  <details className="mt-3 text-[13px]">
+                    <summary className="cursor-pointer btn-link !min-h-[36px]">Evidence the analysis used (JSON)</summary>
+                    <pre className="mt-2 max-h-72 overflow-auto rounded-lg bg-ink text-white/90 p-3 font-mono text-[12px] whitespace-pre-wrap">
+                      {JSON.stringify(a.items.map(({ param, status, quote }) => ({ param, status, quote })), null, 2)}
+                    </pre>
+                  </details>
+                )}
+              </section>
+            </aside>
 
-                  {a.questions.length === 0 ? (
-                    <p className="text-[15px]">Nothing important is missing. You are ready to quote or start.</p>
-                  ) : (
-                    <div className="space-y-6">
-                      {mustQuestions.length > 0 && (
-                        <div>
-                          <p className="font-mono text-[11px] uppercase tracking-wider text-missing mb-3">
-                            Must confirm first ({mustQuestions.length})
-                          </p>
-                          <ol className="space-y-3">
-                            {mustQuestions.map((q, i) => (
-                              <li key={q.param} className="flex gap-3 items-start rounded-xl bg-white border border-line p-3.5">
-                                <span className="grid place-items-center w-7 h-7 shrink-0 rounded-lg bg-ink text-white text-[13px] font-medium">{i + 1}</span>
-                                <div>
-                                  <p className="text-[16px] leading-snug">{shown(questionText(q, lang))}</p>
-                                  <p className="font-mono text-[11px] uppercase tracking-wider text-muted mt-1">
-                                    {LABELS[q.param]} {q.unclearQuote ? `· From “${shown(q.unclearQuote)}”` : "· Missing"}
-                                  </p>
-                                </div>
-                              </li>
-                            ))}
-                          </ol>
+            {/* Right: findings, questions, brief */}
+            <div className="space-y-6 min-w-0">
+              <nav aria-label="Result sections" className="sticky top-16 z-20 -mx-4 px-4 sm:mx-0 sm:px-0 py-2 bg-cream/95 backdrop-blur lg:static lg:bg-transparent lg:p-0 flex gap-2">
+                {[["found", "What we found"], ["ask", `Ask (${mustCount})`], ["brief", "Brief"]].map(([id, label]) => (
+                  <a key={id} href={`#${id}`} className="pill min-h-[40px] text-[14px] hover:border-ink">{label}</a>
+                ))}
+              </nav>
+
+              {/* What we found */}
+              <section id="found" className="card-light p-5 sm:p-6 scroll-mt-32" aria-labelledby="found-h">
+                <h2 id="found-h" className="text-[20px] font-semibold tracking-tight">What the request settles</h2>
+                <p className="text-[14px] text-muted mt-1">Each point is Confirmed, Unclear or Missing, with the client&apos;s exact words.</p>
+                <ul className="mt-4 divide-y divide-line">
+                  {PARAMS.map((p) => {
+                    const st = paramState(a, p);
+                    const q = a.questions.find((x) => x.param === p);
+                    const before = prev?.scores[p];
+                    return (
+                      <li key={p} id={`row-${p}`} onMouseEnter={() => setActiveParam(p)} onMouseLeave={() => setActiveParam(null)}
+                        className={`py-3.5 scroll-mt-36 transition-colors ${activeParam === p ? "bg-tint -mx-3 px-3 rounded-lg" : ""}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-[15px] font-semibold">{LABELS[p]}</h3>
+                            <StatusChip status={st.status} deferred={st.deferred} />
+                            {q && <span className={`chip ${q.kind === "must" ? "chip-missing" : "chip-neutral"}`}>{q.kind === "must" ? "Ask first" : "Good to ask"}</span>}
+                          </div>
+                          <span className="flex items-center gap-2">
+                            {before !== undefined && before !== a.scores[p] && <span className="font-mono text-[12px] font-semibold" style={{ color: "rgb(var(--c-ok))" }} aria-label={`Score changed from ${before} to ${a.scores[p]}`}>{before} → {a.scores[p]}</span>}
+                            <Dots score={a.scores[p]} />
+                          </span>
                         </div>
-                      )}
+                        <div className="mt-1.5 text-[15px]">
+                          {st.quotes.length ? (
+                            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+                              {st.quotes.map((it, i) => (
+                                <li key={i}>
+                                  <button type="button" onFocus={() => setActiveParam(p)} onBlur={() => setActiveParam(null)} className="text-left hover:underline underline-offset-4">
+                                    &ldquo;{shown(it.quote!)}&rdquo;
+                                    {it.status !== st.status && <span className="text-muted text-[13px]"> ({it.status === "missing" ? "left for later" : it.status})</span>}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : <p className="text-muted">Not mentioned in the request.</p>}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
 
-                      {goodQuestions.length > 0 && (
-                        <div>
-                          <p className="font-mono text-[11px] uppercase tracking-wider text-muted mb-3">
-                            Good to clarify ({goodQuestions.length})
-                          </p>
-                          <ol className="space-y-2.5">
-                            {goodQuestions.map((q, i) => (
-                              <li key={q.param} className="flex gap-3 items-start px-2 py-1">
-                                <span className="grid place-items-center w-6 h-6 shrink-0 rounded-lg border border-line bg-white text-[12px] text-muted">
-                                  {mustQuestions.length + i + 1}
+                {a.clashes.length > 0 && (
+                  <div className="mt-5 rounded-xl border-2 border-dashed p-4" style={{ borderColor: "rgb(var(--c-warn))", background: "rgb(var(--c-warn-bg) / .45)" }}>
+                    <h3 className="text-[15px] font-semibold"><span aria-hidden>⚠ </span>These requests pull against each other ({a.clashes.length})</h3>
+                    <ul className="mt-2 space-y-1.5 text-[15px] list-disc pl-5">{a.clashes.map((c, i) => <li key={i}>{shown(c.message)}</li>)}</ul>
+                  </div>
+                )}
+              </section>
+
+              {/* Ask the client */}
+              <section id="ask" className="card-light p-5 sm:p-6 scroll-mt-32" aria-labelledby="ask-h">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 id="ask-h" className="text-[20px] font-semibold tracking-tight">Ask the client</h2>
+                    <p className="text-[14px] text-muted mt-1">Ranked by how much each gap matters for this kind of project.</p>
+                  </div>
+                  <div role="radiogroup" aria-label="Question language" className="flex flex-wrap rounded-xl border border-line bg-white p-1">
+                    {(Object.keys(LANG_NAMES) as Lang[]).map((l) => (
+                      <button key={l} type="button" role="radio" aria-checked={lang === l} onClick={() => { setLang(l); setMsgDraft(null); }}
+                        className={`px-3 min-h-[40px] rounded-lg text-[14px] transition ${lang === l ? "bg-ink text-white font-medium" : "text-muted hover:text-ink"}`}>
+                        {LANG_NAMES[l]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {a.questions.length === 0 ? (
+                  <p className="mt-4 text-[15px]">Nothing important is missing. You can quote or start.</p>
+                ) : (
+                  <>
+                    <fieldset className="mt-4">
+                      <legend className="text-[14px] text-muted mb-2">Choose what to send. The top {mustCount} are ticked.</legend>
+                      <ol className="space-y-2">
+                        {a.questions.map((q) => (
+                          <li key={q.param}>
+                            <label className={`flex gap-3 items-start rounded-xl border p-3.5 cursor-pointer ${picked[q.param] ? "bg-white border-ink/40" : "bg-white/60 border-line"}`}>
+                              <input type="checkbox" className="mt-1 w-5 h-5 accent-[#0B1F3A] shrink-0" checked={!!picked[q.param]}
+                                onChange={(e) => { setPicked({ ...picked, [q.param]: e.target.checked }); setMsgDraft(null); }} />
+                              <span className="min-w-0">
+                                <span className="block text-[16px] leading-snug">{shown(questionText(q, lang))}</span>
+                                <span className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-muted">
+                                  <span className={`chip ${q.kind === "must" ? "chip-missing" : "chip-neutral"}`}>{q.kind === "must" ? "Ask first" : "Good to ask"}</span>
+                                  {LABELS[q.param]}{q.unclearQuote ? ` · from “${shown(q.unclearQuote)}”` : " · not mentioned"}
                                 </span>
-                                <div>
-                                  <p className="text-[15px] leading-snug">{shown(questionText(q, lang))}</p>
-                                  <p className="font-mono text-[11px] uppercase tracking-wider text-muted mt-0.5">{LABELS[q.param]}</p>
-                                </div>
-                              </li>
-                            ))}
-                          </ol>
-                        </div>
-                      )}
-
-                      <div className="pt-4 border-t border-line flex flex-wrap items-center gap-3">
-                        <button
-                          type="button"
-                          className="btn min-h-[44px]"
-                          onClick={() => copy("msg", shown(clientMessage(a.questions, lang)))}
-                        >
-                          {copied === "msg" ? "Copied WhatsApp message" : "Copy WhatsApp message"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-ghost min-h-[44px]"
-                          onClick={() => copy("tap", tapUrl())}
-                        >
-                          {copied === "tap" ? "Tap-to-answer link copied" : "Copy tap-to-answer link"}
-                        </button>
-                        <a
-                          href={tapUrl()}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[13px] text-accent hover:underline underline-offset-4 px-2 min-h-[36px] inline-flex items-center font-medium"
-                        >
-                          Open tap-to-answer page ↗
-                        </a>
-                      </div>
-                    </div>
-                  )}
-                </section>
-
-                {/* Client Responses Viewer & Answer Loop */}
-                <section className="card-light p-6">
-                  <p className="eyebrow mb-2">Client responses (from link or message)</p>
-                  <p className="text-[14px] text-muted mb-4">
-                    Paste the client&apos;s reply text or their response link from the tap-to-answer page. Answers are parsed below and merged into the brief.
-                  </p>
-
-                  {appliedResponses.length > 0 && (
-                    <div className="mb-4 space-y-2.5">
-                      <p className="font-mono text-[11px] uppercase tracking-wider text-muted">
-                        Recorded responses in this session ({appliedResponses.length})
-                      </p>
-                      {appliedResponses.map((batch, bIdx) => (
-                        <div key={bIdx} className="rounded-xl bg-white border border-line p-3.5">
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="font-mono text-[11px] text-muted">Response #{bIdx + 1}</span>
-                            <span className="mark-confirmed font-mono text-[10px]">Applied to brief</span>
-                          </div>
-                          <div className="grid sm:grid-cols-2 gap-2">
-                            {batch.map((item, idx) => (
-                              <div key={idx} className="rounded-lg bg-paper border border-line px-3 py-2">
-                                <p className="font-mono text-[10px] uppercase tracking-wider text-muted">{item.label}</p>
-                                <p className="text-[13px] font-medium mt-0.5">{item.value}</p>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <textarea
-                    value={reply}
-                    onChange={(e) => setReply(e.target.value)}
-                    rows={3}
-                    placeholder="Paste client reply (e.g. 1. Scope: 5-8 pages) or paste their response link (/app?reply=...)"
-                    className="w-full resize-y rounded-xl bg-white border border-line p-4 text-[15px] outline-none focus:border-ink"
-                  />
-
-                  {/* Live preview of parsed link/numbered answers before applying */}
-                  {parsedReply.answers.length > 0 && (
-                    <div className="mt-3 rounded-xl bg-tint border border-accent/25 p-3.5">
-                      <p className="font-mono text-[11px] uppercase tracking-wider text-accent mb-2">
-                        Parsed answers preview ({parsedReply.answers.length})
-                      </p>
-                      <div className="grid sm:grid-cols-2 gap-2">
-                        {parsedReply.answers.map((item, idx) => (
-                          <div key={idx} className="rounded-lg bg-white border border-line px-3 py-2">
-                            <p className="font-mono text-[10px] uppercase tracking-wider text-muted">{item.label}</p>
-                            <p className="text-[13px] font-medium mt-0.5">{item.value}</p>
-                          </div>
+                              </span>
+                            </label>
+                          </li>
                         ))}
+                      </ol>
+                    </fieldset>
+
+                    <div className="mt-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                        <label htmlFor="msg" className="text-[15px] font-semibold">Message to send <span className="font-normal text-muted">(you can edit it)</span></label>
+                        {msgDraft !== null && <button type="button" className="btn-link !min-h-[36px] text-[13px]" onClick={() => setMsgDraft(null)}>Reset</button>}
+                      </div>
+                      <textarea id="msg" className="field resize-y" rows={rowsFor(message, 5)} value={chosen.length ? message : ""} placeholder="Tick at least one question."
+                        onChange={(e) => setMsgDraft(e.target.value)} />
+                      {msgDraft !== null && <p className="text-[13px] text-muted mt-1">Changing the ticked questions or language resets your edits.</p>}
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <a className={`btn ${chosen.length ? "" : "pointer-events-none opacity-40"}`} aria-disabled={!chosen.length}
+                          href={`https://wa.me/?text=${encodeURIComponent(message)}`} target="_blank" rel="noreferrer">Send on WhatsApp</a>
+                        <button type="button" className="btn-ghost" disabled={!chosen.length} onClick={() => copy(message, "Message copied")}>Copy message</button>
+                        {canShare && <button type="button" className="btn-ghost" disabled={!chosen.length} onClick={() => navigator.share({ text: message }).catch(() => {})}>Share…</button>}
                       </div>
                     </div>
-                  )}
 
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      className="btn min-h-[44px]"
-                      disabled={loading || !reply.trim()}
-                      onClick={sendReply}
-                    >
-                      {loading ? "Updating readiness…" : "Apply response & re-score"}
-                    </button>
-                    <button
-                      type="button"
-                      className="text-[13px] text-muted hover:text-ink underline underline-offset-4"
-                      onClick={() => setResultTab("brief")}
-                    >
-                      Go to draft brief →
-                    </button>
-                  </div>
-                </section>
-              </div>
-            )}
-
-            {/* TAB 3: DRAFT BRIEF & DELIVERABLES CHECKLIST */}
-            {resultTab === "brief" && (
-              <div className="space-y-5">
-                <section className="card-light p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-                    <div>
-                      <p className="eyebrow">Editable draft brief</p>
-                      <p className="text-[13px] text-muted mt-1">
-                        Built strictly from verified client quotes. Unconfirmed items stay “To be confirmed”.
-                      </p>
+                    <div className="mt-6 pt-5 border-t border-line">
+                      <h3 className="text-[15px] font-semibold">Or let the client tap their answers</h3>
+                      <p className="text-[14px] text-muted mt-1">A page with these questions as tap options. The questions travel inside the link; nothing is stored.</p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <label htmlFor="sender" className="sr-only">Your name, shown to the client</label>
+                        <input id="sender" value={sender} onChange={(e) => setSender(e.target.value)} placeholder="Your name (shown to the client, optional)" className="field !py-2 sm:max-w-xs" />
+                        <button type="button" className="btn-ghost" disabled={!chosen.length} onClick={() => copy(tapUrl(), "Tap-to-answer link copied")}>Copy link</button>
+                        <a className={`btn-link ${chosen.length ? "" : "pointer-events-none opacity-40"}`} href={chosen.length ? tapUrl() : undefined} target="_blank" rel="noreferrer">Preview <span aria-hidden>↗</span></a>
+                      </div>
                     </div>
-                    <div className="flex gap-2">
-                      <button type="button" className="btn-ghost min-h-[44px]" onClick={() => copy("brief", shown(brief))}>
-                        {copied === "brief" ? "Copied" : "Copy brief"}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn min-h-[44px]"
-                        onClick={() => {
-                          const u = URL.createObjectURL(new Blob([shown(brief)], { type: "text/plain" }));
-                          const l = document.createElement("a");
-                          l.href = u;
-                          l.download = "briefready-draft.txt";
-                          l.click();
-                          URL.revokeObjectURL(u);
-                        }}
-                      >
-                        Download .txt
-                      </button>
-                    </div>
-                  </div>
-                  <textarea
-                    value={shown(brief)}
-                    onChange={(e) => setBrief(e.target.value)}
-                    rows={14}
-                    className="w-full rounded-xl bg-white border border-line p-4 font-mono text-[13px] leading-relaxed outline-none focus:border-ink"
-                  />
-                </section>
+                  </>
+                )}
+              </section>
 
-                {/* Deliverables Checklist (F14) */}
-                <section className="card-light p-6">
-                  <p className="eyebrow mb-2">Deliverables checklist</p>
-                  <p className="text-[13px] text-muted mb-4">
-                    Confirmed deliverables from the message, plus common scope items marked as proposed so nothing is missed.
-                  </p>
-                  <ul className="space-y-2.5">
-                    {a.checklist.map((item) => {
-                      const key = `confirmed:${item}`;
-                      return (
-                        <li key={key}>
-                          <label className="flex items-center gap-3 rounded-xl border border-line bg-white px-3.5 py-2.5 cursor-pointer min-h-[44px]">
-                            <input
-                              type="checkbox"
-                              checked={!!checkedItems[key]}
-                              onChange={(e) => setCheckedItems({ ...checkedItems, [key]: e.target.checked })}
-                              className="w-4 h-4 accent-ink"
-                            />
-                            <span className="text-[14px] flex-1">{shown(item)}</span>
-                            <span className="mark-confirmed text-[11px] font-mono">Confirmed</span>
-                          </label>
-                        </li>
-                      );
-                    })}
-                    {PROPOSED_EXTRAS.map((extra) => {
-                      const key = `proposed:${extra}`;
-                      return (
-                        <li key={key}>
-                          <label className="flex items-center gap-3 rounded-xl border border-dashed border-line bg-white px-3.5 py-2.5 cursor-pointer min-h-[44px]">
-                            <input
-                              type="checkbox"
-                              checked={!!checkedItems[key]}
-                              onChange={(e) => setCheckedItems({ ...checkedItems, [key]: e.target.checked })}
-                              className="w-4 h-4 accent-ink"
-                            />
-                            <span className="text-[14px] flex-1 text-muted">{extra}</span>
-                            <span className="font-mono text-[11px] text-muted border border-line rounded px-2 py-0.5">Proposed · not confirmed</span>
-                          </label>
-                        </li>
-                      );
-                    })}
+              {/* Answer loop */}
+              <section className="card-light p-5 sm:p-6" aria-labelledby="reply-h">
+                <h2 id="reply-h" className="text-[18px] font-semibold tracking-tight">Client replied?</h2>
+                <p className="text-[14px] text-muted mt-1">Paste their reply or their answer link. It is added to the request and everything is scored again.</p>
+                {applied.length > 0 && (
+                  <ul className="mt-3 space-y-2">
+                    {applied.map((batch, i) => (
+                      <li key={i} className="rounded-xl bg-white border border-line p-3 text-[14px]">
+                        <span className="font-mono text-[12px] text-muted">Reply {i + 1} applied · </span>
+                        {batch.map((x) => `${x.label}: ${x.value}`).join(" · ")}
+                      </li>
+                    ))}
                   </ul>
-                </section>
-              </div>
-            )}
+                )}
+                <label htmlFor="reply" className="sr-only">Client reply</label>
+                <textarea id="reply" value={reply} onChange={(e) => setReply(e.target.value)} rows={3} className="field resize-y mt-3"
+                  placeholder={"1. Budget: ₹10,000 to ₹25,000\n2. Timeline: Within 2 weeks"} />
+                {parsedReply.answers.length > 0 && (
+                  <ul className="mt-2 flex flex-wrap gap-2 text-[13px]" aria-label="Answers found in the reply">
+                    {parsedReply.answers.map((x, i) => <li key={i} className={`chip ${x.param ? "chip-confirmed" : "chip-neutral"}`}>{x.label}: {x.value}</li>)}
+                  </ul>
+                )}
+                <button type="button" className="btn mt-3" disabled={loading || !reply.trim()} onClick={applyReply} aria-busy={loading}>
+                  {loading ? "Scoring again…" : "Add reply and re-score"}
+                </button>
+              </section>
+
+              {/* Draft brief */}
+              <section id="brief" className="card-light p-5 sm:p-6 scroll-mt-32" aria-labelledby="brief-h">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 id="brief-h" className="text-[20px] font-semibold tracking-tight">Draft brief</h2>
+                    <p className="text-[14px] text-muted mt-1">Only the client&apos;s words are filled in. Edit any field; your edits are kept when you re-score.</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className="btn-ghost" onClick={() => copy(fullBrief, "Brief copied")}>Copy brief</button>
+                    <button type="button" className="btn" onClick={download}>Download .txt</button>
+                  </div>
+                </div>
+
+                <dl className="mt-5 space-y-4">
+                  {PARAMS.map((p) => {
+                    const f = fields[p];
+                    const st = paramState(a, p);
+                    return (
+                      <div key={p}>
+                        <dt className="flex flex-wrap items-center gap-2 mb-1.5">
+                          <label htmlFor={`f-${p}`} className="text-[15px] font-semibold">{LABELS[p]}</label>
+                          <StatusChip status={st.status} deferred={st.deferred} />
+                          {f.edited && <span className="chip chip-neutral">Edited by you</span>}
+                        </dt>
+                        <dd>
+                          <textarea id={`f-${p}`} value={f.value} rows={rowsFor(f.value)}
+                            onChange={(e) => setFields({ ...fields, [p]: { ...f, value: e.target.value, edited: true } })}
+                            className={`field resize-y !text-[15px] ${st.status === "confirmed" || f.edited ? "" : "italic text-muted"}`} />
+                          {f.stale && (
+                            <p className="text-[13px] mt-1">The client&apos;s reply changed this point.{" "}
+                              <button type="button" className="btn-link !min-h-[32px] text-[13px]" onClick={() => setFields({ ...fields, [p]: { value: f.base, base: f.base, edited: false, stale: false } })}>Use the updated text</button>
+                            </p>
+                          )}
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+
+                <fieldset className="mt-6 pt-5 border-t border-line">
+                  <legend className="text-[16px] font-semibold">Deliverables checklist</legend>
+                  <p className="text-[14px] text-muted mt-1 mb-3">Ticks are included when you copy or download the brief.</p>
+                  <ul className="space-y-2">
+                    {checklist.map((c) => (
+                      <li key={c.key}>
+                        <label className={`flex items-center gap-3 rounded-xl border bg-white px-3.5 py-2.5 cursor-pointer min-h-[48px] ${c.confirmed ? "border-line" : "border-dashed border-line"}`}>
+                          <input type="checkbox" className="w-5 h-5 accent-[#0B1F3A] shrink-0" checked={!!ticks[c.key]} onChange={(e) => setTicks({ ...ticks, [c.key]: e.target.checked })} />
+                          <span className={`text-[15px] flex-1 ${c.confirmed ? "" : "text-muted"}`}>{c.confirmed ? `“${c.label}”` : c.label}</span>
+                          {c.confirmed ? <StatusChip status="confirmed" /> : <span className="chip chip-neutral">Proposed · not confirmed</span>}
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </fieldset>
+
+                <details className="mt-5">
+                  <summary className="btn-link cursor-pointer">See the plain text that will be copied</summary>
+                  <pre className="mt-2 whitespace-pre-wrap rounded-xl bg-white border border-line p-4 text-[14px] leading-relaxed font-sans">{fullBrief}</pre>
+                </details>
+              </section>
+
+              <p className="text-[13px] text-muted">
+                {a.engine === "model" ? `Evidence came from the AI model${a.model ? ` (${a.model})` : ""}` : a.engine === "sample" ? "Evidence came from a hand-checked sample" : "Evidence came from the built-in rules"}
+                {", and every quote was checked against the message by code."} Detected project type: {a.projectType}.
+              </p>
+            </div>
           </div>
 
-          {/* Persistent Clarity Score Rail */}
-          <aside className="lg:sticky lg:top-24 space-y-4">
-            <div className="card-dark p-6">
-              <p className="eyebrow !text-paper/65">Clarity score</p>
-              <div className="flex items-end gap-3 mt-2">
-                <span className="text-[72px] sm:text-[80px] leading-none font-semibold tracking-[-0.04em]">
-                  {a.readiness}<span className="text-[34px] text-paper/50">%</span>
-                </span>
-                {before !== null && (
-                  <span className="mb-3 font-mono text-[12px] rounded-full bg-white/15 px-3 py-1">
-                    {before}% → {a.readiness}%
-                  </span>
-                )}
-              </div>
-              <div className="h-2 rounded-full bg-white/10 mt-4 overflow-hidden">
-                <div className="h-full bg-flame transition-all" style={{ width: `${a.readiness}%` }} />
-              </div>
-              <p className="text-[13px] text-paper/75 mt-3">
-                {a.readiness < 40
-                  ? "Not ready to quote. Confirm the must-haves first."
-                  : a.readiness < 75
-                  ? "Getting there. A few answers will settle the scope."
-                  : "Clear enough to quote and start."}
-              </p>
-
-              <ul className="mt-5 space-y-2.5">
-                {PARAMS.map((p) => (
-                  <li key={p} className="flex items-center justify-between text-[14px]">
-                    <span className="text-paper/85">{LABELS[p]}</span>
-                    <span className="flex gap-1" aria-label={`${a.scores[p]} of 3`}>
-                      {[1, 2, 3].map((n) => (
-                        <span key={n} className={`w-5 h-2 rounded-full ${a.scores[p] >= n ? tint(a.scores[p]) : "bg-white/10"}`} />
-                      ))}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <p className="font-mono text-[11px] text-paper/50 mt-4">
-                Deterministic rules compute the score. The model only supplies quotes.
-              </p>
-            </div>
-
-            <div className="card-light p-5">
-              <p className="eyebrow mb-2">Source &amp; verification</p>
-              <p className="text-[13px] text-muted leading-relaxed">
-                <span className="font-medium text-ink">
-                  Source: {a.engine === "model" ? "Model" : a.engine === "sample" ? "Sample" : "Local rules"}.
-                </span>{" "}
-                {a.engine === "model"
-                  ? `Evidence from the AI model${a.model ? ` (${a.model})` : ""}, then every quote verified by code.`
-                  : a.engine === "sample"
-                  ? "Loaded from pre-checked sample evidence, then re-verified by code."
-                  : a.modelFailed
-                  ? "The AI model could not be reached or gave an unusable answer, so the built-in rule engine was used. Quotes verified by code."
-                  : "Analysed by the built-in rule engine, then verified by code."}{" "}
-                Detected type: <span className="text-ink font-medium">{a.projectType}</span>.
-              </p>
-              <button
-                type="button"
-                className="btn-ghost mt-3 w-full justify-center min-h-[44px]"
-                onClick={() => { setStep("input"); setA(null); setBefore(null); setRaw(""); setRed(null); setErr(""); setAppliedResponses([]); }}
-              >
-                Start over with another request
-              </button>
-            </div>
-          </aside>
+          {/* Mobile action bar */}
+          <div className="lg:hidden fixed inset-x-0 bottom-0 z-30 border-t border-line bg-cream/95 backdrop-blur px-4 py-3 flex gap-2">
+            <button type="button" className="btn flex-1" disabled={!chosen.length} onClick={() => copy(message, "Message copied")}>Copy message</button>
+            <button type="button" className="btn-ghost flex-1" onClick={() => copy(fullBrief, "Brief copied")}>Copy brief</button>
+          </div>
         </div>
       )}
     </div>

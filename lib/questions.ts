@@ -44,10 +44,9 @@ export function questionText(q: Question, lang: Lang): string {
 const HEAD: T = { en: "Hi, thanks for the details. A few quick questions before I start:", ta: "Hi, details ku nandri. Start panra munnadi konjam questions:", hi: "Hi, details ke liye shukriya. Shuru karne se pehle kuch sawal:", mr: "Namaskar, mahitibaddal dhanyawad. Suru karnyapurvi kahi lahan prashna:" };
 const TAIL: T = { en: "Thanks, this will help me give you an accurate plan.", ta: "Nandri, idhu naan correct plan tara help pannum.", hi: "Shukriya, isse main sahi plan de paunga.", mr: "Dhanyawad, yamule mala yogya plan deta yeil." };
 
+// Joins the questions the user chose (by default the Must Confirm ones) into one numbered message.
 export function clientMessage(questions: Question[], lang: Lang): string {
-  const must = questions.filter((q) => q.kind === "must");
-  const good = questions.filter((q) => q.kind === "good");
-  const lines = [...must, ...good].map((q, i) => `${i + 1}. ${questionText(q, lang)}`);
+  const lines = questions.map((q, i) => `${i + 1}. ${questionText(q, lang)}`);
   return [HEAD[lang], "", ...lines, "", TAIL[lang]].join("\n");
 }
 
