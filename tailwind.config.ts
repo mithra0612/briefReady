@@ -3,7 +3,7 @@ export default {
   content: ["./app/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}"],
   theme: {
     extend: {
-      // Colours read CSS variables (defaults in globals.css = the original palette).
+      // Colours read CSS variables defined in app/globals.css (spec Option B: ivory, navy, saffron).
       colors: {
         cream: "rgb(var(--c-cream) / <alpha-value>)",
         ink: "rgb(var(--c-ink) / <alpha-value>)",

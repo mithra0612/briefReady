@@ -2,51 +2,73 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Option B from the build spec: ivory paper, deep navy, saffron.
+   Colours are RGB channels so Tailwind opacity modifiers work. Contrast ratios are in the spec, section 10. */
 :root {
   color-scheme: light;
-  /* Clean professional white + slate-navy theme. RGB channels so Tailwind opacity modifiers work. */
-  --c-cream: 255 255 255;
-  --c-ink: 15 23 42;
-  --c-card: 15 23 42;
-  --c-muted: 71 85 105;
-  --c-line: 226 232 240;
-  --c-paper: 248 250 252;
-  --c-accent: 37 99 235;
-  --c-flame: 59 130 246;
-  --c-tint: 239 246 255;
-  --c-missing: 185 28 28;
-  --m-ok-bg: #DCFCE7;
-  --m-ok-line: #15803D;
-  --m-warn-bg: #FEF3C7;
-  --m-warn-line: #B45309;
-  --btn-hover: rgb(30 41 59);
-  --serif-color: rgb(37 99 235);
-  --card-ring: rgb(255 255 255 / 0.08);
-  --sel-bg: rgb(37 99 235);
-  --sel-fg: rgb(255 255 255);
+  --c-cream: 251 248 241;   /* page background, ivory #FBF8F1 */
+  --c-paper: 255 255 255;   /* cards and inputs */
+  --c-ink: 11 31 58;        /* text and navy #0B1F3A (15.6:1 on ivory) */
+  --c-card: 11 31 58;       /* dark cards */
+  --c-muted: 91 101 120;    /* #5B6578 (5.5:1 on ivory) */
+  --c-line: 228 221 205;    /* decorative borders */
+  --c-field: 141 148 163;   /* input borders, 3:1 on white */
+  --c-accent: 138 106 18;   /* gold #8A6A12, links and small text on ivory (4.8:1) */
+  --c-flame: 242 163 58;    /* saffron #F2A33A, fills on navy (7.9:1) */
+  --c-tint: 252 243 224;    /* pale saffron background */
+  --c-missing: 180 54 26;   /* #B4361A (5.7:1) */
+  --c-ok: 31 107 58;        /* #1F6B3A on #DCEBDD (5.3:1) */
+  --c-ok-bg: 220 235 221;
+  --c-warn: 122 79 0;       /* #7A4F00 on #F7E3B0 (5.6:1) */
+  --c-warn-bg: 247 227 176;
 }
 
-html { scroll-behavior: smooth; }
 body {
   background: rgb(var(--c-cream));
   color: rgb(var(--c-ink));
-  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-geist-sans), "Noto Sans Tamil", "Noto Sans Devanagari", ui-sans-serif, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-::selection { background: var(--sel-bg); color: var(--sel-fg); }
+::selection { background: rgb(var(--c-flame)); color: rgb(var(--c-ink)); }
+
+/* Visible focus everywhere: navy ring on light surfaces, saffron on dark cards. */
+:focus-visible { outline: 2px solid rgb(var(--c-ink)); outline-offset: 2px; border-radius: 6px; }
+.card-dark :focus-visible, .on-dark:focus-visible { outline-color: rgb(var(--c-flame)); }
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+  .reveal { animation: reveal 180ms ease-out both; }
+}
+@keyframes reveal { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 @layer components {
   .eyebrow { @apply font-mono text-[11px] uppercase tracking-[0.14em] text-muted flex items-center gap-2; }
-  .eyebrow::before { content: ""; width: 6px; height: 6px; border-radius: 999px; background: rgb(var(--c-accent)); display: inline-block; }
+  .eyebrow::before { content: ""; width: 6px; height: 6px; border-radius: 999px; background: rgb(var(--c-flame)); display: inline-block; }
   .display { @apply font-semibold text-ink; letter-spacing: -0.035em; line-height: 1.05; }
-  .accent-serif { font-family: "Instrument Serif", ui-serif, Georgia, serif; font-style: italic; font-weight: 400; letter-spacing: -0.01em; color: var(--serif-color); }
-  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-ink text-white px-5 py-2.5 text-[14px] font-medium transition hover:bg-[var(--btn-hover)] disabled:opacity-40 disabled:cursor-not-allowed; }
-  .btn-ghost { @apply inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-white text-ink px-4 py-2.5 text-[14px] font-medium transition hover:bg-paper; }
+  .accent-serif { font-family: "Instrument Serif", ui-serif, Georgia, serif; font-style: italic; font-weight: 400; letter-spacing: -0.01em; color: rgb(var(--c-accent)); }
+  .card-dark .accent-serif { color: rgb(var(--c-flame)); }
+
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-ink text-white px-5 py-2.5 text-[15px] font-medium transition min-h-[44px] hover:bg-[#16305A] disabled:opacity-40 disabled:cursor-not-allowed; }
+  .btn-ghost { @apply inline-flex items-center justify-center gap-2 rounded-xl border bg-white text-ink px-4 py-2.5 text-[15px] font-medium transition min-h-[44px] hover:bg-tint disabled:opacity-40 disabled:cursor-not-allowed; border-color: rgb(var(--c-field)); }
+  .btn-link { @apply inline-flex items-center gap-1 min-h-[44px] px-1 text-[14px] text-accent font-medium underline underline-offset-4 hover:text-ink; }
+  .field { @apply w-full rounded-xl border bg-white px-4 py-3 text-[16px] leading-relaxed text-ink placeholder:text-muted; border-color: rgb(var(--c-field)); }
+  .field:focus { border-color: rgb(var(--c-ink)); }
+
   .pill { @apply inline-flex items-center rounded-lg border border-line px-3 py-1 text-[13px] text-ink bg-white; }
-  .card-dark { @apply rounded-2xl bg-card text-white shadow-sm; box-shadow: inset 0 0 0 1px var(--card-ring); }
-  .card-light { @apply rounded-2xl bg-paper border border-line shadow-[0_1px_2px_rgba(15,23,42,0.04)]; }
-  .mark-confirmed { background: var(--m-ok-bg); color: #14532D; border-bottom: 2px solid var(--m-ok-line); border-radius: 4px; padding: 1px 4px; }
-  .mark-unclear { background: var(--m-warn-bg); color: #78350F; border-bottom: 2px solid var(--m-warn-line); border-radius: 4px; padding: 1px 4px; cursor: pointer; }
-  .mark-missing { color: rgb(var(--c-missing)); border-bottom: 2px dashed rgb(var(--c-missing)); padding: 1px 4px; }
-  .mark-ph { font-family: var(--font-geist-mono); font-size: .85em; background: rgb(var(--c-ink)); color: #ffffff; border-radius: 6px; padding: 1px 6px; }
+  .card-dark { @apply rounded-2xl bg-card text-white; }
+  .card-light { @apply rounded-2xl bg-paper border border-line; }
+
+  /* Status chips: colour + icon + word + border style, so colour never carries meaning alone. */
+  .chip { @apply inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] font-medium whitespace-nowrap; border-width: 1.5px; }
+  .chip-confirmed { background: rgb(var(--c-ok-bg)); color: rgb(var(--c-ok)); border-color: rgb(var(--c-ok)); border-style: solid; }
+  .chip-unclear { background: rgb(var(--c-warn-bg)); color: rgb(var(--c-warn)); border-color: rgb(var(--c-warn)); border-style: dotted; }
+  .chip-missing { background: #fff; color: rgb(var(--c-missing)); border-color: rgb(var(--c-missing)); border-style: dashed; }
+  .chip-neutral { background: #fff; color: rgb(var(--c-muted)); border-color: rgb(var(--c-line)); border-style: solid; }
+
+  /* Highlighter underlays on the marked-up request, so the client's words stay readable. */
+  .mark-confirmed { background: linear-gradient(to top, rgb(var(--c-ok-bg)) 0 70%, transparent 70%); border-bottom: 2px solid rgb(var(--c-ok)); padding: 0 2px; }
+  .mark-unclear { background: linear-gradient(to top, rgb(var(--c-warn-bg)) 0 70%, transparent 70%); border-bottom: 2px dotted rgb(var(--c-warn)); padding: 0 2px; cursor: pointer; }
+  .mark-missing { color: rgb(var(--c-missing)); border-bottom: 2px dashed rgb(var(--c-missing)); padding: 0 2px; }
+  .mark-active { outline: 2px solid rgb(var(--c-ink)); outline-offset: 2px; border-radius: 3px; }
+  .mark-ph { font-family: var(--font-geist-mono); font-size: .85em; background: rgb(var(--c-ink)); color: #fff; border-radius: 6px; padding: 1px 6px; }
 }
