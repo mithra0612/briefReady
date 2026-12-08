@@ -43,27 +43,24 @@ export function localExtract(text: string): Evidence[] {
 
   // Timeline
   const date = first(text, /\b(?:by|before|on)\s+(?:\d{1,2}(?:st|nd|rd|th)?\s+\w+|\w+day|\w+\s+\d{1,2})\b|\b\d+\s*(?:days?|weeks?|months?)\b/i);
+  const vag = first(text, /\b(asap|quickly|urgent(?:ly)?|romba urgent|jaldi(?: chahiye)?|lavkar|\w+ aadhi|soon|right away|this month end|end of the month|before launch|next week)\b/i);
   if (date) add("timeline", "confirmed", date);
-  else {
-    const vag = first(text, /\b(asap|quickly|urgent(?:ly)?|romba urgent|jaldi(?: chahiye)?|lavkar|\w+ aadhi|soon|right away|this month end|end of the month|before launch|next week)\b/i);
-    if (vag) add("timeline", "unclear", vag); else add("timeline", "missing");
-  }
+  if (vag) add("timeline", "unclear", vag);
+  if (!date && !vag) add("timeline", "missing");
 
   // Budget
   const money = first(text, /(?:₹|rs\.?\s?|inr\s?|\$)\s?\d[\d,]*(?:\s?[kK])?|\b\d[\d,]*\s?(?:rupees|rs|inr|usd|dollars)\b|\b\d+\s?[kK]\b(?=\s*(?:budget|only|max)?)/i);
+  const defer = first(text, /\b(budget\s+(?:pesalam|later|flexible|discuss)|kitna lagega\??|budget kiti lagel\??|kiti lagel\??|how much(?: will it cost)?\??|flexible budget)\b/i);
   if (money) add("budget", "confirmed", money);
-  else {
-    const defer = first(text, /\b(budget\s+(?:pesalam|later|flexible|discuss)|kitna lagega\??|budget kiti lagel\??|kiti lagel\??|how much(?: will it cost)?\??|flexible budget)\b/i);
-    if (defer) add("budget", "missing", defer); else add("budget", "missing");
-  }
+  if (defer) add("budget", "missing", defer);
+  if (!money && !defer) add("budget", "missing");
 
   // Content
   const have = first(text, /\b(?:i|we)\s+(?:have|will provide|will send|can provide)\s+(?:the\s+)?(?:content|text|photos|images|logo|copy)\b|\bcontent (?:is )?ready\b/i);
+  const later = first(text, /\b(?:will share|will send|share (?:the )?details?)\s+(?:the\s+)?(?:details?|content|photos|later)?(?:\s+later)?\b|\bdetails later\b/i);
   if (have) add("content", "confirmed", have);
-  else {
-    const later = first(text, /\b(?:will share|will send|share (?:the )?details?)\s+(?:the\s+)?(?:details?|content|photos|later)?(?:\s+later)?\b|\bdetails later\b/i);
-    if (later) add("content", "missing", later); else add("content", "missing");
-  }
+  if (later) add("content", "missing", later);
+  if (!have && !later) add("content", "missing");
 
   // Definition of done
   const done = first(text, /\b(?:should be able to|must be able to|has to|need to be able to)\s+[\w\s]{3,40}?(?=[.,\n]|$)/i);
