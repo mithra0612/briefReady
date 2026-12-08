@@ -38,6 +38,17 @@ import assert from "node:assert/strict";
   assert.ok(restore(r.redacted, r.map).includes("98765 43210"));
   console.log("ok redaction", r.hits.map((h) => h.placeholder).join(" "));
 
+  // 5b. Answer loop keeps client answers whole: a range is never cut to one end
+  const loop = await analyze(`${s2.text}\n\nClient reply:\n1. Scope size: 4 to 8 pages\n2. Budget: ₹10,000 to ₹25,000\n3. Timeline: Within 2 weeks\n4. Content: Not sure\n5. Style and look: Flexible`);
+  const conf = (p: string) => loop.items.filter((i) => i.param === p && i.status === "confirmed").map((i) => i.quote);
+  assert.deepEqual(conf("scope"), ["4 to 8 pages"]);
+  assert.deepEqual(conf("budget"), ["₹10,000 to ₹25,000"]);
+  assert.deepEqual(conf("timeline"), ["Within 2 weeks"]);
+  assert.equal(loop.scores.content, 0, "'Not sure' must not count as an answer");
+  assert.equal(loop.scores.style, 1, "'Flexible' stays unclear");
+  assert.equal(loop.quotesChecked, loop.quotesVerified);
+  console.log("ok answer loop keeps ranges whole:", a.readiness + "% ->", loop.readiness + "%");
+
   // 6. Questions in 3 languages
   for (const lang of ["en", "ta", "hi"] as const) console.log(lang, questionText({ param: "timeline", kind: "must", unclearQuote: "ASAP" }, lang));
   console.log("ALL OK");

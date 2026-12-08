@@ -6,6 +6,7 @@ import { SAMPLES } from "@/lib/samples";
 import { LABELS, PARAMS } from "@/lib/rubric";
 import { clientMessage, questionText } from "@/lib/questions";
 import { buildBrief } from "@/lib/brief";
+import { REPLY_MARKER } from "@/lib/reply";
 
 type Step = "input" | "privacy" | "result";
 type ResultTab = "diagnosis" | "questions" | "brief";
@@ -50,7 +51,8 @@ function parseClientReply(input: string): { answers: ParsedAnswer[]; normalizedT
   if (linkMatch) {
     const decoded = decodeReplyParam(linkMatch[1]);
     if (decoded && decoded.length > 0) {
-      const normalizedText = decoded.map((d) => `${d.label}: ${d.value}`).join(", ");
+      // One answer per line, so the analyser can keep each answer whole.
+      const normalizedText = decoded.map((d, i) => `${i + 1}. ${d.label}: ${d.value}`).join("\n");
       return { answers: decoded, normalizedText };
     }
   }
@@ -172,7 +174,7 @@ export default function Tool() {
   async function sendReply() {
     if (!a || !reply.trim()) return;
     const { answers, normalizedText } = parsedReply;
-    const combined = `${raw}\n\nClient reply:\n${normalizedText}`;
+    const combined = `${raw}\n\n${REPLY_MARKER}\n${normalizedText}`;
     const r = redact(combined.slice(0, 4000), names);
     if (answers.length > 0) {
       setAppliedResponses((prev) => [...prev, answers]);

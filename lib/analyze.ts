@@ -7,6 +7,7 @@ import { buildQuestions, prioritise, readiness, scoreItems } from "./score";
 import { findClashes, findVague } from "./vague";
 import { buildChecklist } from "./brief";
 import { SAMPLES } from "./samples";
+import { withReplyAnswers } from "./reply";
 
 // Input is already redacted by the browser. Nothing here stores the text.
 export async function analyze(text: string, opts: { sampleId?: string } = {}): Promise<Analysis> {
@@ -21,6 +22,8 @@ export async function analyze(text: string, opts: { sampleId?: string } = {}): P
     catch { ev = localExtract(text); engine = "local"; }
   } else ev = localExtract(text);
 
+  // Answers from the client reply are kept whole. They still go through the verifier like any quote.
+  ev = withReplyAnswers(text, ev);
   const v = verify(text, ev);
   const scores = scoreItems(v.items);
   const priorities = prioritise(scores, type);
